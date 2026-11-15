@@ -1,0 +1,13 @@
+data/raw/*
+data/books/*
+data/meta/*
+!data/**/.gitkeep
+results/runs/*
+!results/runs/.gitkeep
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+*.npy
+*.pt
+.env

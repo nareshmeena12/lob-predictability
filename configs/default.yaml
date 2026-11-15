@@ -1,0 +1,67 @@
+# Phase 1 configuration. CLI flags override these values.
+runtime:                      # select with --runtime; paths below are relative to `root`
+  local: {root: ".", results_root: "."}
+  box:   {root: ".", results_root: "."}
+  colab: {root: "/content/lob-predictability", data_root: "/content/data",
+          results_root: "/content/drive/MyDrive/lob-predictability"}
+
+paths:                        # data paths are under data_root (or root), results under results_root
+  raw: data/raw
+  books: data/books
+  meta: data/meta
+  runs: results/runs
+  tables: results/tables
+  figures: results/figures
+
+data:
+  itch_base_url: "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/"
+  days:                     # file names: check the directory listing (S + MMDDYY + -v50 ...)
+    train: ["2025-11-28", "2025-12-08", "2025-12-09", "2025-12-10"]
+    val:   ["2025-12-11"]
+    test:  ["2025-12-12"]
+  session: {start: "10:00", end: "15:30", half_day_end: "12:30"}   # ET; VERIFY vs paper
+  half_days: ["2025-11-28"]
+  stocks_file: configs/stocks.yaml
+  n_stocks: 20
+  min_price: 5.0
+  levels: 10
+
+hf:
+  repo_id: nareshmeena12/lob-predictability-data
+  private: true
+
+labels:
+  horizons: [10, 20, 30, 50, 100, 200, 300, 500, 1000]
+  smoothing_window: 5          # VERIFY exact formula, paper Sec. 3.2.2
+  gamma_quantiles: [0.33, 0.66]
+
+inputs:
+  lookback: 100
+  representations: [deepLOB, deepOF, deepVOL]
+  vol_window_ticks: 10
+
+model:
+  conv_filters: 32
+  inception_filters: 32        # VERIFY vs paper Table 13
+  lstm_hidden: 64
+  leaky_slope: 0.01
+
+train:
+  seed: 0
+  train_downsample: 10
+  val_downsample: 10
+  batch_size: 256
+  lr: 0.01
+  betas: [0.9, 0.999]
+  eps: 1.0
+  max_epochs: 30               # paper: 50
+  patience: 5                  # paper: 10
+  weighted_ce: true
+  amp_dtype: auto             # bf16 on A100/L4, fp16 + GradScaler on T4
+  checkpoint_every_epoch: true
+  concurrent_jobs: 6
+
+eval:
+  mcs_levels: [0.95, 0.99]
+  mcs_block_size: null         # choose from loss autocorrelation; report the value
+  mcs_reps: 1000

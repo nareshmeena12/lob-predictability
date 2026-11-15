@@ -1,0 +1,32 @@
+[project]
+name = "lobpred"
+version = "0.1.0"
+description = "Replication and extension of Lucchese, Pakkanen & Veraart (2024): short-term predictability of returns in order book markets"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.26",
+  "numba>=0.60",
+  "polars>=1.0",
+  "pyarrow>=15",
+  "scipy>=1.11",
+  "arch>=7.0",
+  "pyyaml>=6",
+  "huggingface_hub>=0.25",
+  "matplotlib>=3.8",
+  "tqdm>=4.66",
+]
+# Install PyTorch separately to match the CUDA build:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128   (>= 2.7; required for Blackwell)
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100

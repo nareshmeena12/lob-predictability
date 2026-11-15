@@ -1,0 +1,1 @@
+Unit tests: hand-written ITCH message sequences with known books (add, partial execute, cancel, delete, replace, level emptying, new best price), label/γ computation on toy mid-price paths, and order-flow formulas on two-snapshot examples.
