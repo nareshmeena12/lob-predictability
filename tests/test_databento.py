@@ -182,3 +182,19 @@ def test_convert_month_end_to_end(tmp_path):
     # events only 10:00-11:07 / 10:00-10:50 then nothing until 15:50: a long gap -> halted
     assert v["halted"].all() and v["max_gap_s"].min() > 300
     assert convert_month(job, reader=lambda p: (_ for _ in ()).throw(AssertionError("reread"))) == res
+
+
+def test_crosscheck_alignment():
+    from lobpred.databento.crosscheck import compare_books
+
+    def book(ts, bid, ask):
+        n = len(ts)
+        b = {"ts_ns": np.array(ts, np.int64), "ask_q": np.ones((n, 10), np.int32), "bid_q": np.ones((n, 10), np.int32)}
+        b["bid_p"] = np.repeat(np.array(bid, np.int64)[:, None], 10, 1) - np.arange(10) * 100
+        b["ask_p"] = np.repeat(np.array(ask, np.int64)[:, None], 10, 1) + np.arange(10) * 100
+        return b
+    itch = book([10, 20, 30, 40], [100, 100, 200, 200], [300, 400, 400, 500])
+    dbn = book([10, 20, 35, 40], [100, 100, 200, 200], [300, 400, 400, 500])   # 30 lags to 35
+    r = compare_books(itch, dbn)
+    assert r["best_agree"] == pytest.approx(0.75) and r["top10_agree"] == pytest.approx(0.75)
+    assert r["event_ratio"] == 1 and r["mid_change_ratio"] == 1 and r["n_compared"] == 4
