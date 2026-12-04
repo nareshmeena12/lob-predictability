@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import argparse
 import copy
+import os
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-RUNTIMES = ("local", "box", "colab")
+RUNTIMES = ("local", "box", "colab", "perlmutter")
 DATA_KEYS = {"raw", "msgs", "books", "meta", "pilot"}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "default.yaml"
@@ -28,7 +30,16 @@ def _set_dotted(cfg: dict, key: str, value: Any) -> None:
     node[last] = value
 
 
+def _expand(value: str) -> str:
+    """Expand ${VAR} / $VAR from the environment; fail loudly if a variable is unset."""
+    missing = [m for m in re.findall(r"\$\{?(\w+)\}?", value) if m not in os.environ]
+    if missing:
+        raise KeyError(f"environment variable(s) {missing} needed by runtime path {value!r} are not set")
+    return os.path.expandvars(value)
+
+
 def _resolve_root(value: str) -> Path:
+    value = _expand(str(value))
     p = Path(value)
     # "/content/..." has no drive on Windows but is still meant as absolute (Colab/Linux).
     if p.is_absolute() or value.startswith("/"):
@@ -57,11 +68,13 @@ def load_config(
         _set_dotted(cfg, k, v)
 
     prof = dict(cfg["runtime"][runtime])
-    root = _resolve_root(prof.get("root", "."))
-    data_root = _resolve_root(prof.get("data_root", str(root)))
-    results_root = _resolve_root(prof.get("results_root", str(root)))
+    root_s = prof.get("root", ".")       # resolve the raw strings: str(Path) of "/x" is "\x" on Windows
+    root = _resolve_root(root_s)
+    data_root = _resolve_root(prof.get("data_root", root_s))
+    results_root = _resolve_root(prof.get("results_root", root_s))
+    export_root = _resolve_root(prof["export_root"]) if prof.get("export_root") else None
     cfg["runtime"] = {"name": runtime, "root": root, "data_root": data_root,
-                      "results_root": results_root}
+                      "results_root": results_root, "export_root": export_root}
     cfg["paths"] = {
         k: (data_root if k in DATA_KEYS else results_root) / v
         for k, v in cfg["paths"].items()

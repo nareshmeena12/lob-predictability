@@ -4,6 +4,9 @@ runtime:                      # select with --runtime; paths below are relative 
   box:   {root: ".", results_root: "."}
   colab: {root: "/content/lob-predictability", data_root: "/content/data",
           results_root: "/content/drive/MyDrive/lob-predictability"}
+  perlmutter: {root: "${PSCRATCH}/lob-predictability",    # repo clone + data + results on scratch
+               results_root: "${PSCRATCH}/lob-predictability",
+               export_root: "${HOME}/lob-results"}          # final tables/figures (scratch is purged)
 
 paths:                        # data paths are under data_root (or root), results under results_root
   raw: data/raw
