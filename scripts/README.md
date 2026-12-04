@@ -17,6 +17,9 @@
 | `analyse.py` | M8 | CPU (predictability horizons, 3 figures, `summary_by_*.{csv,tex}`; copies to `runtime.export_root`) |
 | `cross_window.py` | Windows | CPU, seconds (after `evaluate.py`/`analyse.py --window W` for each window): cross-window CE improvement, share of windows with the benchmark outside the 99% MCS, fig1/fig3 per window → `results/<plan>/windows/` |
 | `migrate_deeplob_abs.py` | deepLOB v2 | seconds, once: renames the absolute-price `<STOCK>__deepLOB` runs (no `input_version` in `run.json`) to `<STOCK>__deepLOB_abs`, so deepLOB v2 trains from scratch |
+| `databento_stocks.py` / `databento_fetch.py` | Part B | login node: coverage check + ETHZ replacement (B1); fetch missing symbol-months with cost confirmation (B2) |
+| `databento_convert.py` / `databento_windows.py` / `databento_crosscheck.py` | Part B | CPU: mbp-10 → books + stats (B3); 5 windows from the data (B5); cross-check vs ITCH, stop and review (B4) |
+| `databento_budget.py` / `compare_studies.py` | Part B | GPU-hour estimate (B8); ITCH vs Databento figure (B6) |
 
 Every script takes `--config configs/full.yaml|configs/mini.yaml` (default full), `--runtime local|box|colab|perlmutter`, `--set key=value` config overrides and a tiny mode
 (`--raw DAY=slice.gz`, `--limit-messages 1e6`, `--stocks AAPL`), skips finished outputs unless

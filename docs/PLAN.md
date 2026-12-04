@@ -77,6 +77,20 @@ usually with shorter queue waits; up to 6 GPUs run at once in the training phase
 
 Not done: 30+ stocks.
 
+## Part B: Databento 6-month study (DEVIATIONS #23–25)
+
+Databento XNAS.ITCH mbp-10, 2025-11-03 to 2026-04-30, 20 stocks (`configs/stocks_databento.yaml`). The data came from free academic credits: it stays in `data/databento/` on `$PSCRATCH`, which is git-ignored and never pushed to Hugging Face. The API key comes only from `DATABENTO_API_KEY`.
+
+| Step | Where | Script |
+|---|---|---|
+| B1 stock list, coverage check, ETHZ replacement | login node | `scripts/databento_stocks.py` |
+| B2 fetch the missing symbol-months (only the replacement) | login node | `scripts/databento_fetch.py` |
+| B3 convert mbp-10 to books + stats | GPU node CPUs | `STAGE=prep slurm/run_databento.sh` |
+| B4 cross-check vs ITCH (stop and review `crosscheck.csv`) | same | (in `prep`) |
+| B5 windows from the data | same | `scripts/databento_windows.py` (in `prep`) |
+| B6 train W1–W5, pooled + TSFM in W5, evaluate, cross-window, figures, ITCH vs Databento | GPU node | `STAGE=train`, then `STAGE=eval` |
+| B8 GPU budget from the measured events/day | any | `STAGE=budget` |
+
 ## Future work (not planned)
 
 - **Second market (crypto): dropped.** The Hugging Face dataset `Goooddy/crypto-lob-stream` was checked on 2026-12-05. It holds only Binance BTC/ETH/SOL for 2026-06 to 2026-08. Its depth diffs break their sequence every hour (about 5 continuous minutes per hour), and full snapshots are about 48 h apart, so a book cannot be resynchronised after a gap. A possible alternative is Tardis.dev, whose free first-of-month files include full L2 incremental books with snapshots, at one day per month. No crypto code exists in the repo.

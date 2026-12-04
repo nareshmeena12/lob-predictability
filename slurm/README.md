@@ -101,6 +101,22 @@ bash slurm/run_partA.sh 2>&1 | tee logs/partA_$(date +%m%d_%H%M).log
 #   steps can be switched off: RUN_TSFM=0 RUN_W1=0 RUN_WINDOWS=0 RUN_EVAL=0; WINDOWS="W2 W3"
 ```
 
+## Part B: Databento 6-month study
+
+The data must stay on Perlmutter: `data/databento/` is git-ignored, never push it to Hugging Face, and the key comes only from `DATABENTO_API_KEY`.
+
+```bash
+# login node (internet): stock list with coverage check + ETHZ replacement, then fetch the missing files
+export DATABENTO_API_KEY=...             # not in any file
+python scripts/databento_stocks.py --runtime perlmutter
+python scripts/databento_fetch.py --runtime perlmutter     # prints cost, asks before downloading
+# interactive GPU node: convert + windows + cross-check, then STOP and review crosscheck.csv
+STAGE=prep bash slurm/run_databento.sh 2>&1 | tee logs/databento_prep_$(date +%m%d_%H%M).log
+# after review: training (rerun in each new allocation until done), then evaluation and figures
+STAGE=train bash slurm/run_databento.sh 2>&1 | tee -a logs/databento_train.log
+STAGE=eval  bash slurm/run_databento.sh 2>&1 | tee -a logs/databento_eval.log
+```
+
 ## Shared QOS (≤ 2 GPUs / 32 cores / 128 GB per job)
 
 `slurm/shared/` runs the same stages as separate small jobs on `-q shared` (the full-node scripts above stay as they are).
