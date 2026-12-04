@@ -85,6 +85,22 @@ Notes:
 - Fluxion-Tide runs only if `tsfm.fluxion_tide.checkpoint` and `factory` are set (contract: `lobpred/tsfm/base.py`). Copy the checkpoint to scratch from a login node.
 - Evaluation alone, after the runs: inside any allocation, `source slurm/env.sh && python scripts/evaluate.py --runtime perlmutter && python scripts/analyse.py --runtime perlmutter`.
 
+## deepLOB v2 + rolling windows + analysis fixes (one command)
+
+After the W1 results exist, `slurm/rerun_v2.sh` runs on any GPU node (interactive or batch). Every step is resumable, so after a timeout you rerun the same command and finished work is skipped:
+
+1. `scripts/migrate_deeplob_abs.py` renames the absolute-price `<STOCK>__deepLOB` runs to `deepLOB_abs`.
+2. TSFM for W1 runs again on the last GPU, in the background: forecasts for the test and validation origins, the raw quantiles in `forecasts.npz`, and `<model>_cal` predictions.
+3. W1: the 20 deepLOB v2 runs.
+4. W2 and W3: all 60 + 60 per-stock runs.
+5. Evaluate W1 (incl. deepLOB_abs, pooled, TSFM, 2019 if present), W2 and W3.
+6. `cross_window.py`, then `analyse.py` for W1/W2/W3, then the export to `$HOME/lob-results/full/{,W2/,W3/,windows/}`.
+
+```bash
+bash slurm/rerun_v2.sh 2>&1 | tee logs/rerun_v2_$(date +%m%d_%H%M).log
+#   steps can be switched off: RUN_TSFM=0 RUN_W1=0 RUN_WINDOWS=0 RUN_EVAL=0; WINDOWS="W2 W3"
+```
+
 ## Shared QOS (≤ 2 GPUs / 32 cores / 128 GB per job)
 
 `slurm/shared/` runs the same stages as separate small jobs on `-q shared` (the full-node scripts above stay as they are).
