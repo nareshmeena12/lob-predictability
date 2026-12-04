@@ -14,3 +14,4 @@ __pycache__/
 *.pt
 .env
 *.egg-info/
+data/databento/

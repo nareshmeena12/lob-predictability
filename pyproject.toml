@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
 tsfm = ["chronos-forecasting>=2.3"]     # Phase 2 foundation-model baselines (Chronos-2)
+databento = ["databento>=0.60"]       # Part B: XNAS.ITCH mbp-10 (data never leaves $PSCRATCH)
 
 [build-system]
 requires = ["setuptools>=68"]

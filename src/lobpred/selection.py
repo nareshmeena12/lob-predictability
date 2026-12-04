@@ -72,6 +72,31 @@ def select_stocks(census: pl.DataFrame, sel: dict, min_price: float,
     return pl.DataFrame(picks)
 
 
+def decile_candidates(census: pl.DataFrame, sel: dict, min_price: float, decile: int, quantile: float,
+                      exclude: list[str] = ()) -> list[dict]:
+    """Eligible stocks of one decile (same ranking as select_stocks, computed before
+    `exclude` is applied so the deciles do not shift), nearest the `quantile` log-price
+    target first, excluding `exclude`."""
+    el = eligible(census, sel, min_price)
+    top = el.sort(["n_book_rth", "symbol"], descending=[True, False]).head(sel["top_n"])
+    n = top.height
+    top = top.with_columns(rank=pl.int_range(0, n), decile=(pl.int_range(0, n) * 10 // n + 1).cast(pl.Int32),
+                           log_price=pl.col("vwap_rth").log())
+    g = top.filter(pl.col("decile") == decile)
+    lp = g["log_price"].to_numpy()
+    target = float(np.quantile(lp, quantile))
+    out = []
+    for i in np.argsort(np.abs(lp - target), kind="stable"):
+        r = g.row(int(i), named=True)
+        if r["symbol"] in exclude:
+            continue
+        out.append({"symbol": r["symbol"], "decile": decile, "rank": int(r["rank"]) + 1,
+                    "events_per_day": int(r["n_book_rth"]), "events_per_day_all": int(r["n_book_day"]),
+                    "price": round(float(r["vwap_rth"]), 4),
+                    "relative_tick": round(0.01 / float(r["vwap_rth"]), 6), "price_quantile": quantile})
+    return out
+
+
 def read_stock_list(path) -> list[str]:
     """Symbols of a stock-list YAML (data.stocks_file), in file order."""
     import yaml
