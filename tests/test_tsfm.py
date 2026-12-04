@@ -92,7 +92,14 @@ def test_tsfm_end_to_end(tmp_path):
                                  "tsfm.context": 50, "tsfm.n_origins": 40})
     train_run(cfg, "AAA", "deepLOB", max_epochs=1, device="cpu", log=lambda m: None)
     assert tsfm_stock(cfg, "BBB", Chronos2Forecaster(pipeline=StubPipeline()),
-                      log=lambda m: None) is None                     # no reference run
+                      log=lambda m: None) is None                     # no books, no run
+    # labels rebuilt from the books (no trained model) equal the trained run's
+    from lobpred.tsfm.run import reference_from_books
+    rb = reference_from_books(cfg, "AAA")
+    ref0 = np.load(tmp_path / "runs" / "train" / "AAA__deepLOB" / "preds_test.npz")
+    for k in ("labels", "row", "ts_ns", "class_count_train", "class_count_val"):
+        assert np.array_equal(rb[k], ref0[k]), k
+    assert np.array_equal(rb["gamma"], ref0["gamma"], equal_nan=True)
     for cov in (False, True):
         f = tsfm_stock(cfg, "AAA", Chronos2Forecaster(pipeline=StubPipeline(), uses_covariates=cov),
                        log=lambda m: None)

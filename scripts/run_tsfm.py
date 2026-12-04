@@ -2,8 +2,9 @@
 
     python scripts/run_tsfm.py --runtime perlmutter            # every stock with a reference run
     python scripts/run_tsfm.py --stocks AAPL --n-origins 100   # quick look
-Needs the per-stock reference runs (tsfm.reference_rep) and, on compute nodes, the model
-in the local HF cache (slurm/prefetch_models.sh). Skipped unless tsfm.enabled (or --enable).
+Uses the per-stock reference run's labels when it exists, otherwise rebuilds them from the
+books (so it can run in parallel with training). On compute nodes the model must be in the
+local HF cache (slurm/prefetch_models.sh). Skipped unless tsfm.enabled (or --enable).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import sys
 
 from lobpred.config import REPO_ROOT, add_config_args, config_from_args
 from lobpred.selection import read_stock_list
-from lobpred.tsfm.run import build_forecasters, tsfm_stock
+from lobpred.tsfm.run import build_forecasters, get_reference, tsfm_dir, tsfm_stock
 
 
 def main(argv=None) -> int:
@@ -35,9 +36,17 @@ def main(argv=None) -> int:
     stocks = args.stocks or read_stock_list(REPO_ROOT / cfg["data"]["stocks_file"])
     fcs = build_forecasters(cfg, device, log)
     log(f"forecasters: {[f.name for f in fcs]} on {device}; {len(stocks)} stocks")
-    for f in fcs:
-        for s in stocks:
-            tsfm_stock(cfg, s, f, n_origins=args.n_origins, force=args.force, log=log)
+    for s in stocks:
+        ref = None
+        for f in fcs:
+            out = tsfm_dir(cfg, s, f.name) / "preds_test.npz"
+            if out.exists() and not args.force:
+                log(f"{s} {f.name}: exists")
+                continue
+            ref = ref if ref is not None else get_reference(cfg, s, log=log)
+            if ref is None:
+                break
+            tsfm_stock(cfg, s, f, n_origins=args.n_origins, force=args.force, ref=ref, log=log)
     return 0
 
 

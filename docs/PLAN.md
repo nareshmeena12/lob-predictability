@@ -51,6 +51,12 @@ train-day events / 10 over 4 days (3.5 sessions) ≈ 0.35× the events of one da
 peak memory: update this table after it runs.
 Mini plan: ≤ 0.75 node-h build (or 0 if the full books exist) + ≤ 2 node-h training; Phase 2 off.
 
+Alternative: the shared QOS (`slurm/shared/`, ≤ 2 GPUs per job, charged per GPU, i.e. ½ node-h per
+2-GPU hour). Same stages as separate jobs queued by `bash slurm/shared/submit_all.sh`:
+build (2 GPUs) → preflight (1) → [2 training shards × 2 GPUs, pooled (1), TSFM (1)] → eval (1).
+About the same GPU-hours as above (the build is slower: 3 pass-1 days at once instead of 6),
+usually with shorter queue waits; up to 6 GPUs run at once in the training phase.
+
 ## Timeline
 
 - 1–2 h: Perlmutter setup, model prefetch, downloads (DTN, 6 days in parallel), M2–M3 build job

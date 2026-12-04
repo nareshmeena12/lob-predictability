@@ -2,7 +2,10 @@
 
 For each stock, the reference per-stock run (`tsfm.reference_rep`, default deepLOB)
 supplies the test events, their labels, gamma and the train+val class counts, so the
-foundation-model predictions are evaluated on exactly the Phase 1 labels.
+foundation-model predictions are evaluated on exactly the Phase 1 labels. If that run has
+not finished (TSFM job running in parallel with training), the same arrays are rebuilt
+from the books with `build_stock_data` (labels, gamma and counts do not depend on the
+model or the representation), so the TSFM stage needs no trained model.
 
 * Origins: `tsfm.n_origins` evenly spaced test events with at least `tsfm.context`
   events of history in the same day (context = mid prices m_{t-C+1..t}, event time).
@@ -45,6 +48,36 @@ def reference_preds(cfg: dict, stock: str) -> dict[str, np.ndarray] | None:
         return {k: z[k] for k in z.files}
 
 
+def reference_from_books(cfg: dict, stock: str, books_dir: Path | None = None,
+                         meta_dir: Path | None = None) -> dict[str, np.ndarray]:
+    """The reference arrays without a trained model (identical labels / rows / gamma)."""
+    from ..features.dataset import build_stock_data
+    d = build_stock_data(cfg, stock, "deepOF", Path(books_dir or cfg["paths"]["books"]),
+                         Path(meta_dir or cfg["paths"]["meta"]), device="cpu")
+    te = d.splits["test"]
+    days, day_idx = np.unique(te.day.astype("U10"), return_inverse=True)
+    return {"labels": d.y[te.ends].numpy().astype(np.int8), "days": days,
+            "day_idx": day_idx.astype(np.int8), "row": te.row.astype(np.int32),
+            "ts_ns": te.ts_ns.astype(np.int64), "horizons": np.array(cfg["labels"]["horizons"]),
+            "class_freq_train": d.class_freq["train"], "class_freq_val": d.class_freq["val"],
+            "class_count_train": d.class_count["train"], "class_count_val": d.class_count["val"],
+            "gamma": np.asarray(d.gamma, np.float64)}
+
+
+def get_reference(cfg: dict, stock: str, books_dir: Path | None = None,
+                  log: Callable[[str], None] = print) -> dict[str, np.ndarray] | None:
+    ref = reference_preds(cfg, stock)
+    if ref is not None and "gamma" in ref:
+        return ref
+    try:
+        log(f"{stock}: no finished {cfg['tsfm'].get('reference_rep', 'deepLOB')} run; "
+            f"labels rebuilt from the books")
+        return reference_from_books(cfg, stock, books_dir)
+    except (FileNotFoundError, ValueError) as e:
+        log(f"{stock}: cannot build reference labels ({e})")
+        return None
+
+
 def book_series(book: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     of = of_features(book).numpy().astype(np.float64)
     aq, bq = book["ask_q"][:, 0].astype(np.float64), book["bid_q"][:, 0].astype(np.float64)
@@ -63,19 +96,18 @@ def pick_origins(rows: np.ndarray, n: int, context: int) -> np.ndarray:
 
 
 def tsfm_stock(cfg: dict, stock: str, forecaster: Forecaster, *, books_dir: Path | None = None,
-               n_origins: int | None = None, force: bool = False,
+               n_origins: int | None = None, force: bool = False, ref: dict | None = None,
                log: Callable[[str], None] = print) -> Path | None:
+    """Forecasts for one stock; `ref` (from `get_reference`) can be shared across forecasters."""
     tc = cfg["tsfm"]
     out = tsfm_dir(cfg, stock, forecaster.name) / "preds_test.npz"
     if out.exists() and not force:
         log(f"{stock} {forecaster.name}: exists")
         return out
-    ref = reference_preds(cfg, stock)
+    ref = ref if ref is not None else get_reference(cfg, stock, books_dir, log)
     if ref is None:
-        log(f"{stock} {forecaster.name}: no reference run ({tc.get('reference_rep', 'deepLOB')}); skipped")
+        log(f"{stock} {forecaster.name}: no reference labels; skipped")
         return None
-    if "gamma" not in ref:
-        raise KeyError(f"{stock}: reference predictions have no gamma (rerun training predictions)")
     t0 = time.time()
     C = tc["context"]
     H = np.asarray(ref["horizons"])

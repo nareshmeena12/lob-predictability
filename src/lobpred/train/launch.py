@@ -10,14 +10,23 @@ busy GPU (round-robin when all are equal). Runs start largest training set first
 (train-day events from meta/stock_day_stats.parquet) so the long runs do not end up
 last. CPU threads per run = cpus / concurrent runs (no oversubscription).
 
+Sharding (several Slurm jobs on the shared QOS): `--shard i/N` keeps a deterministic,
+size-balanced subset of the run list (largest-first greedy assignment to the lightest
+shard), so N jobs started with i = 0..N-1 cover every run exactly once. As a second guard
+each started run holds `<run_dir>/run.lock` (created atomically, refreshed every poll); a
+run whose lock is fresh is skipped, a lock older than `lock_stale_s` (dead job) is taken over.
+
     python -m lobpred.train.launch --runtime perlmutter --gpus auto --jobs-per-gpu 3 --cpus 64
+    python -m lobpred.train.launch --runtime perlmutter --gpus auto --shard 0/2 --cpus 32
     python -m lobpred.train.launch --runtime colab --jobs 6
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -60,6 +69,84 @@ def order_runs(runs: list[tuple[str, str]], sizes: dict[str, int]) -> list[tuple
     return sorted(runs, key=lambda r: -sizes.get(r[0], 0))
 
 
+def parse_shard(spec: str | None) -> tuple[int, int] | None:
+    """'1/2' -> (1, 2); None -> None."""
+    if not spec:
+        return None
+    i, _, n = str(spec).partition("/")
+    i, n = int(i), int(n)
+    if not (n >= 1 and 0 <= i < n):
+        raise ValueError(f"--shard must be i/N with 0 <= i < N, got {spec!r}")
+    return i, n
+
+
+def shard_runs(runs: list[tuple[str, str]], sizes: dict[str, int], i: int, n: int) -> list[tuple[str, str]]:
+    """Runs of shard i of n: largest training set first, each run to the shard with the smallest
+    total so far (ties: fewer runs, then lower index). Depends only on (runs, sizes), so every
+    job computes the same partition. Unknown sizes count as 1 (balance by number of runs)."""
+    order = sorted(runs, key=lambda r: (-sizes.get(r[0], 0), r[0], r[1]))
+    load, count = [0] * n, [0] * n
+    mine = []
+    for r in order:
+        k = min(range(n), key=lambda j: (load[j], count[j], j))
+        load[k] += max(sizes.get(r[0], 0), 1)
+        count[k] += 1
+        if k == i:
+            mine.append(r)
+    return mine
+
+
+class RunLock:
+    """`<run_dir>/run.lock`: atomic create, heartbeat by mtime, stale locks taken over."""
+
+    def __init__(self, run_dir: Path, stale_s: float = 600.0):
+        self.path = Path(run_dir) / "run.lock"
+        self.stale_s = stale_s
+        self.held = False
+
+    def owner(self) -> str:
+        try:
+            return self.path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return "?"
+
+    def acquire(self) -> bool:
+        if self.path.exists():
+            try:
+                age = time.time() - self.path.stat().st_mtime
+            except FileNotFoundError:
+                age = None
+            if age is not None and age < self.stale_s:
+                return False
+            if age is not None:                 # stale: move it aside atomically (one winner)
+                try:
+                    os.replace(self.path, self.path.with_name(f"run.lock.stale.{os.getpid()}"))
+                except OSError:
+                    return False
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"host": socket.gethostname(), "pid": os.getpid(),
+                                "slurm_job": os.environ.get("SLURM_JOB_ID"),
+                                "time": time.strftime("%Y-%m-%d %H:%M:%S")}))
+        self.held = True
+        return True
+
+    def heartbeat(self) -> None:
+        if self.held:
+            try:
+                os.utime(self.path)
+            except OSError:
+                pass
+
+    def release(self) -> None:
+        if self.held:
+            self.path.unlink(missing_ok=True)
+            self.held = False
+
+
 def detect_gpus(spec: str | int | None) -> list[str]:
     """'auto' -> CUDA_VISIBLE_DEVICES or torch's device count; N -> 0..N-1; 0/None -> []."""
     if spec in (None, 0, "0", "none"):
@@ -95,7 +182,8 @@ def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]
            extra: list[str] = (), gpus: list[str] | None = None, jobs_per_gpu: int = 1,
            cpus: int | None = None, poll_s: float = 5.0, log=print,
            cmd_fn: Callable[..., list[str]] = train_cmd,
-           run_dir_fn: Callable[[dict, str, str], Path] = run_dir_for) -> list[dict]:
+           run_dir_fn: Callable[[dict, str, str], Path] = run_dir_for,
+           lock_stale_s: float = 600.0) -> list[dict]:
     """Run pending runs; returns one record per started run (run, gpu, start, end, rc).
 
     cmd_fn / run_dir_fn make it reusable for other per-stock jobs (pooled fine-tuning)."""
@@ -113,6 +201,20 @@ def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]
     running: dict[tuple[str, str], dict] = {}
     records: list[dict] = []
     t0 = time.time()
+    try:
+        _loop(cfg, config_path, runtime, pending, running, records, capacity, gpus, load,
+              jobs_per_gpu, threads, extra, poll_s, log, cmd_fn, run_dir_fn, lock_stale_s, t0)
+    finally:
+        for r in running.values():               # interrupted: free the locks, children die with us
+            r["lock"].release()
+    failed = [r["run"] for r in records if r["rc"] != 0]
+    if failed:
+        log(f"{len(failed)} runs failed (see <run_dir>/stdout.log): {failed}")
+    return records
+
+
+def _loop(cfg, config_path, runtime, pending, running, records, capacity, gpus, load, jobs_per_gpu,
+          threads, extra, poll_s, log, cmd_fn, run_dir_fn, lock_stale_s, t0) -> None:
     while pending or running:
         while pending and len(running) < capacity:
             gpu = pick_gpu(gpus, load, jobs_per_gpu) if gpus else None
@@ -121,6 +223,12 @@ def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]
             stock, rep = pending.pop(0)
             d = run_dir_fn(cfg, stock, rep)
             d.mkdir(parents=True, exist_ok=True)
+            lock = RunLock(d, lock_stale_s)
+            if (d / "done.json").exists():
+                continue
+            if not lock.acquire():
+                log(f"[skip] {stock} {rep}: locked by another job ({lock.owner()})")
+                continue
             fh = open(d / "stdout.log", "a", encoding="utf-8")
             cmd = cmd_fn(config_path, runtime, stock, rep, list(extra))
             env = {**os.environ, "OMP_NUM_THREADS": str(threads), "MKL_NUM_THREADS": str(threads)}
@@ -131,14 +239,18 @@ def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]
             fh.flush()
             proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=REPO_ROOT, env=env)
             running[(stock, rep)] = {"run": (stock, rep), "gpu": gpu, "start": time.time(),
-                                     "proc": proc, "fh": fh}
+                                     "proc": proc, "fh": fh, "lock": lock}
             log(f"[start] {stock} {rep}" + (f" on GPU {gpu}" if gpu is not None else ""))
+        if not running and not pending:
+            break
         time.sleep(poll_s)
         for key, r in list(running.items()):
             rc = r["proc"].poll()
             if rc is None:
+                r["lock"].heartbeat()
                 continue
             r["fh"].close()
+            r["lock"].release()
             if r["gpu"] is not None:
                 load[r["gpu"]] -= 1
             del running[key]
@@ -148,10 +260,6 @@ def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]
                 f"in {(rec['end'] - rec['start']) / 60:.1f} min  "
                 f"({len(records)}/{len(records) + len(running) + len(pending)}; "
                 f"elapsed {(time.time() - t0) / 60:.1f} min)")
-    failed = [r["run"] for r in records if r["rc"] != 0]
-    if failed:
-        log(f"{len(failed)} runs failed (see <run_dir>/stdout.log): {failed}")
-    return records
 
 
 def main(argv=None) -> int:
@@ -163,16 +271,25 @@ def main(argv=None) -> int:
     p.add_argument("--gpus", default=None, help="'auto' or a GPU count: pin runs to GPUs")
     p.add_argument("--jobs-per-gpu", type=int, default=3)
     p.add_argument("--cpus", type=int, help="CPU cores to share between runs (default: all visible)")
+    p.add_argument("--shard", help="i/N: run only shard i of N (deterministic, size-balanced)")
+    p.add_argument("--lock-stale-min", type=float, default=10.0,
+                   help="a run lock not refreshed for this long belongs to a dead job")
     p.add_argument("--extra", nargs=argparse.REMAINDER, default=[],
                    help="flags passed to every scripts/train.py call (e.g. --max-epochs 1)")
     args = p.parse_args(argv)
     cfg = config_from_args(args)
     if args.set:
         args.extra = [x for kv in args.set for x in ("--set", kv)] + list(args.extra)
-    runs = order_runs(run_list(cfg, args.stocks, args.reps), train_sizes(cfg))
+    sizes = train_sizes(cfg)
+    runs = order_runs(run_list(cfg, args.stocks, args.reps), sizes)
+    shard = parse_shard(args.shard)
+    if shard:
+        runs = shard_runs(runs, sizes, *shard)
+        print(f"shard {shard[0]}/{shard[1]}: {len(runs)} runs, {sum(sizes.get(s, 0) for s, _ in runs):,} "
+              f"training-day events: {runs}", flush=True)
     recs = launch(cfg, args.config, args.runtime, runs, args.jobs or cfg["train"]["concurrent_jobs"],
                   args.extra, gpus=detect_gpus(args.gpus), jobs_per_gpu=args.jobs_per_gpu,
-                  cpus=args.cpus)
+                  cpus=args.cpus, lock_stale_s=args.lock_stale_min * 60)
     return 1 if any(r["rc"] != 0 for r in recs) else 0
 
 

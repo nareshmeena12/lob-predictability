@@ -84,6 +84,38 @@ Notes:
 - Fluxion-Tide runs only if `tsfm.fluxion_tide.checkpoint` and `factory` are set (contract: `lobpred/tsfm/base.py`). Copy the checkpoint to scratch from a login node.
 - Evaluation alone, after the runs: inside any allocation, `source slurm/env.sh && python scripts/evaluate.py --runtime perlmutter && python scripts/analyse.py --runtime perlmutter`.
 
+## Shared QOS (≤ 2 GPUs / 32 cores / 128 GB per job)
+
+`slurm/shared/` runs the same stages as separate small jobs on `-q shared` (the full-node scripts above stay as they are).
+After setup, prefetch and download, one command queues the whole chain with `afterok` dependencies:
+
+```bash
+cd $PSCRATCH/lob-predictability && bash slurm/shared/submit_all.sh          # full plan
+CONFIG=configs/mini.yaml bash slurm/shared/submit_all.sh                     # mini (pooled/TSFM off -> not submitted)
+```
+
+```
+build -> preflight -> [train 0/2, train 1/2, pooled, tsfm] -> (oop) -> eval
+```
+
+| Job | Script | GPUs | Slurm cpus | Time | Does |
+|---|---|---|---|---|---|
+| build | `build.sbatch` | 2 | 64 | 3 h | census → selection (if the list is empty) → books; `MAX_DAY_PROCS`=3 pass-1 days at once, `WORKERS`=32 |
+| preflight | `preflight.sbatch` | 1 | 32 | 45 min | every stage once on one stock; FAIL stops the chain |
+| train i/N | `train.sbatch` | 2 | 64 | 8 h | per-stock runs of shard `SHARD=i/N`, `JOBS_PER_GPU`=3 |
+| pooled | `pooled.sbatch` | 1 | 32 | 8 h | pooled model → predictions → fine-tune held-out stocks (independent of the per-stock runs) |
+| tsfm | `tsfm.sbatch` | 1 | 32 | 4 h | Chronos-2 (+ Fluxion-Tide); labels are rebuilt from the books, so no trained run is needed |
+| oop | `oop.sbatch` | 2 | 64 | 3 h | only with `RUN_2019=1`; after the training shards |
+| eval | `eval.sbatch` | 1 | 32 | 2 h | evaluate (main/tsfm/oop) + analyse + export |
+
+Knobs (environment variables for `submit_all.sh`): `CONFIG`, `NSHARDS` (2), `RUN_POOLED`/`RUN_TSFM` (1; forced to 0 if disabled in the config), `RUN_2019` (0), `SKIP_BUILD`, `SKIP_PREFLIGHT`, plus `MAX_DAY_PROCS`, `WORKERS`, `JOBS_PER_GPU` passed through to the jobs.
+
+**Sharding and locks.** `launch --shard i/N` splits the 3 × n_stocks runs deterministically: runs are sorted by training-set size (largest first) and greedily assigned to the least-loaded shard, so shards have about equal work and never share a run. As a second guard each running run holds `<run_dir>/run.lock` (host, pid, job id; refreshed every poll); another job skips a locked run, and a lock older than `--lock-stale-min` (10 min) is taken over.
+
+**Resume.** If a job fails or times out, its dependants are cancelled (`--kill-on-invalid-dep=yes`). Fix the cause and rerun the chain without the finished stages, e.g. `SKIP_BUILD=1 SKIP_PREFLIGHT=1 bash slurm/shared/submit_all.sh`. Finished runs are skipped and unfinished ones resume from their last checkpoint. A single shard can also be resubmitted alone: `sbatch --export=ALL,SHARD=1/2 slurm/shared/train.sbatch`.
+
+Logs: `logs/<stage>_shared_<jobid>.out`.
+
 ## Monitoring
 
 ```bash
