@@ -39,6 +39,10 @@ from ..runlog import git_hash, write_json
 
 
 # ------------------------------------------------------------------ helpers
+# recorded in run.json / done.json; scripts/migrate_deeplob_abs.py renames deepLOB runs without it
+INPUT_VERSION = {"deepLOB": "v2_mid_relative_ticks", "deepLOB_abs": "v1_absolute_prices"}
+
+
 def run_dir_for(cfg: dict, stock: str, rep: str) -> Path:
     return Path(cfg["paths"]["runs"]) / "train" / f"{stock}__{rep}"
 
@@ -214,7 +218,7 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
                 "class_freq": {k: v for k, v in data.class_freq.items()},
                 "days": data.days, "dropped_days": data.dropped_days,
                 "rows_per_day": data.rows_per_day, "max_rows_per_day": max_rows_per_day,
-                "config": cfg}, run_dir / "run.json")
+                "input_version": INPUT_VERSION.get(rep), "config": cfg}, run_dir / "run.json")
 
     for epoch in range(start, max_epochs):
         if bad >= tc["patience"]:
@@ -276,6 +280,7 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
                "preds_bytes": pred_path.stat().st_size, "data_s": t_data,
                "wall_s": time.time() - t_start, "device": str(dev), "n_params": n_params(model),
                "history": history, "init_state": str(init_state) if init_state else None,
+               "input_version": INPUT_VERSION.get(rep),
                "git": git_hash()}
     write_json(summary, done)
     log(f"{stock} {rep}: done, best val CE {best_val:.5f}, test CE (mean of 9) {np.nanmean(ce):.5f},"

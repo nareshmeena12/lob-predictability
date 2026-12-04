@@ -75,7 +75,7 @@ class DeepLOB(nn.Module):
         super().__init__()
         c, s, m = conv_filters, leaky_slope, bn_momentum
         self.rep = rep
-        if rep == "deepLOB":
+        if rep in ("deepLOB", "deepLOB_abs"):        # same input layout, prices relative / absolute
             self.stem = nn.Sequential(conv_block(1, c, (1, 2), (1, 2), s, m),
                                       conv_block(c, c, (1, 2), (1, 2), s, m))
             width = levels

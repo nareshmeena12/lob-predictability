@@ -6,7 +6,9 @@ Preprocessing of one stock-day (numpy, before anything reaches the GPU):
   * drop crossed states (App. A.3 item 1) and one-sided states (no mid-price).
 
 Inputs per event (torch, any device):
-  deepLOB  (n, 40)    [ask_p, ask_q, bid_p, bid_q] for levels 1..10, prices in $
+  deepLOB  (n, 40)    [ask_p, ask_q, bid_p, bid_q] for levels 1..10, prices relative to the
+                      current mid in ticks ((p - mid) / tick; 0 for an empty level), v2
+  deepLOB_abs (n, 40) the same with absolute prices in $ (v1, the paper's input; DEVIATIONS #21)
   deepOF   (n, 20)    [aOF_l, bOF_l] for l = 1..10 (Kolm et al. / paper Sec. 2.3.2)
   deepVOL  (n, W, 2)  volume at the j-th price tick strictly below (bid, [:, j-1, 0]) and
                       above (ask, [:, j-1, 1]) the mid, j = 1..W, zero for empty ticks
@@ -38,11 +40,26 @@ def mid_price(book: dict[str, np.ndarray]) -> np.ndarray:
     return (book["ask_p"][:, 0] + book["bid_p"][:, 0]) / 2e4
 
 
-def lob_features(book: dict[str, np.ndarray]) -> torch.Tensor:
-    """(n, 4L) float32: per level [ask_p ($), ask_q, bid_p ($), bid_q]."""
-    ap, aq, bp, bq = (torch.as_tensor(book[c]) for c in BOOK_COLS)
-    x = torch.stack([ap.double() / 1e4, aq.double(), bp.double() / 1e4, bq.double()],
-                    dim=2)                                     # (n, L, 4)
+def lob_price_columns(n_cols: int) -> list[int]:
+    """Price columns (ask_p, bid_p of every level) of the (n, 4L) deepLOB input."""
+    return [i for i in range(n_cols) if i % 4 in (0, 2)]
+
+
+def lob_features(book: dict[str, np.ndarray], relative: bool = True, tick: int = CENTS) -> torch.Tensor:
+    """(n, 4L) float32: per level [ask_p, ask_q, bid_p, bid_q].
+
+    relative=True (deepLOB v2): prices as (p - mid) / tick, i.e. ticks from the current mid
+    (ask levels >= +0.5, bid levels <= -0.5); empty levels (price 0) are 0. This removes the
+    day-to-day price level, which a z-score fitted on the training days cannot.
+    relative=False (deepLOB_abs): prices in $."""
+    ap, aq, bp, bq = (torch.as_tensor(book[c]).double() for c in BOOK_COLS)
+    if relative:
+        mid = (ap[:, :1] + bp[:, :1]) / 2
+        rel = lambda p: torch.where(p > 0, (p - mid) / tick, torch.zeros_like(p))
+        pa, pb = rel(ap), rel(bp)
+    else:
+        pa, pb = ap / 1e4, bp / 1e4
+    x = torch.stack([pa, aq, pb, bq], dim=2)                   # (n, L, 4)
     return x.reshape(x.shape[0], -1).float()
 
 

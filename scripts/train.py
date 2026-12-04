@@ -19,7 +19,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_config_args(p)
     p.add_argument("--stock", required=True)
-    p.add_argument("--rep", required=True, choices=["deepLOB", "deepOF", "deepVOL"])
+    p.add_argument("--rep", required=True, choices=["deepLOB", "deepOF", "deepVOL", "deepLOB_abs"])
     p.add_argument("--device", help="cuda / cpu (default: cuda if available)")
     p.add_argument("--max-epochs", type=int)
     p.add_argument("--max-rows-per-day", type=int, help="tiny mode: first N events of each day")

@@ -22,12 +22,12 @@ import polars as pl
 import torch
 
 from ..build import session_window
-from .inputs import (book_arrays, lob_features, mid_price, of_features, preprocess_book,
+from .inputs import (book_arrays, lob_features, lob_price_columns, mid_price, of_features, preprocess_book,
                      vol_features)
 from .labels import class_counts, class_frequencies, class_weights, classify, gamma_from_returns, smoothed_returns
 from .normalize import apply_zscore, fit_zscore
 
-REPS = ("deepLOB", "deepOF", "deepVOL")
+REPS = ("deepLOB", "deepOF", "deepVOL", "deepLOB_abs")
 SPLITS = ("train", "val", "test")
 
 
@@ -81,7 +81,9 @@ def load_day(books_dir: Path, stock: str, day: str, session: tuple[int, int], le
 
 def featurise(book: dict[str, np.ndarray], rep: str, vol_w: int) -> torch.Tensor:
     if rep == "deepLOB":
-        return lob_features(book)
+        return lob_features(book, relative=True)
+    if rep == "deepLOB_abs":
+        return lob_features(book, relative=False)
     if rep == "deepOF":
         return of_features(book)
     if rep == "deepVOL":
@@ -115,9 +117,12 @@ def build_stock_data(cfg: dict, stock: str, rep: str, books_dir: Path, meta_dir:
     # ---- statistics from training days only
     gamma = gamma_from_returns(np.concatenate([r for s, _, _, r, _ in per_day if s == "train"]))
     norm = {}
-    if rep in ("deepLOB", "deepOF"):
+    if rep in ("deepLOB", "deepOF", "deepLOB_abs"):
         skip = 1 if rep == "deepOF" else 0         # OF row 0 has no previous state
         mean, std = fit_zscore(torch.cat([f[skip:] for s, _, f, _, _ in per_day if s == "train"]))
+        if rep == "deepLOB":                       # v2: prices stay in ticks from the mid, sizes z-scored
+            price = lob_price_columns(mean.numel())
+            mean[price], std[price] = 0.0, 1.0
         norm = {"mean": mean, "std": std}
 
     xs, ys, splits_raw, rows_per_day = [], [], {s: [] for s in SPLITS}, {}

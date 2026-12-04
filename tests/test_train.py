@@ -128,7 +128,7 @@ def test_dataset_windows_stay_inside_days(tmp_path, rep):
     assert d.feat_shape == {"deepLOB": (40,), "deepOF": (20,), "deepVOL": (10, 2)}[rep]
     if rep != "deepVOL":   # z-scored with training statistics
         tr = torch.cat([d.x[a: a + d.rows_per_day[x]] for x, a in start_of.items() if x in DAYS["train"]])
-        assert tr[:, 0].mean().abs() < 0.05
+        assert tr[:, 1].mean().abs() < 0.05      # sizes / order flow (deepLOB v2 prices stay in ticks)
 
 
 @pytest.mark.parametrize("rep", ["deepLOB", "deepOF"])
