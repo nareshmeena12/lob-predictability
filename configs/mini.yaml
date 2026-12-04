@@ -27,3 +27,6 @@ train:
 
 pooled:
   enabled: false
+
+tsfm:
+  enabled: false

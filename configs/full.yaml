@@ -26,3 +26,6 @@ train:
 
 pooled:
   enabled: true                 # 15 train / 5 held-out stocks
+
+tsfm:
+  enabled: true

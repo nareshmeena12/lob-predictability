@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+tsfm = ["chronos-forecasting>=2.3"]     # Phase 2 foundation-model baselines (Chronos-2)
 
 [build-system]
 requires = ["setuptools>=68"]

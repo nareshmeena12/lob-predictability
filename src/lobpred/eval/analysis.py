@@ -198,6 +198,51 @@ def fig_pooled(metrics: pd.DataFrame, rep: str, out: Path) -> Path:
     return _save(fig, out)
 
 
+def summary_tsfm(metrics: pd.DataFrame, mcs: pd.DataFrame) -> pd.DataFrame:
+    m = metrics[metrics["model"] != BENCH]
+    out = m.pivot_table(index="horizon", columns="model", values="ce_improvement_pct",
+                        aggfunc="median")
+    out.columns = [f"median_dCE%_{c}" for c in out.columns]
+    share = _set(mcs, "all").pivot_table(index="horizon", columns="model", values="in_mcs_99",
+                                         aggfunc="mean")
+    share.columns = [f"share_in_MCS99_{c}" for c in share.columns]
+    out = out.join(share)
+    out["n_stocks"] = m.groupby("horizon")["stock"].nunique()
+    out["n_origins_median"] = m.groupby("horizon")["n"].median()
+    return out.reset_index()
+
+
+TSFM_COLORS = ["#f47230", "#00b894", "#f2a600", "#ee7fac"]   # categorical slots 2-5 (slot 1 = reference)
+
+
+def fig_tsfm(metrics: pd.DataFrame, out: Path) -> Path:
+    """Median CE improvement by horizon on the TSFM origins: reference per-stock model vs
+    each foundation-model variant."""
+    plt = _plt()
+    m = metrics[metrics["model"] != BENCH]
+    H = sorted(m["horizon"].unique())
+    ref = [x for x in REP_ORDER if x in set(m["model"])]
+    others = sorted(set(m["model"]) - set(ref))
+    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
+    _style(ax)
+    series = [(r, REP_COLORS[r]) for r in ref] + list(zip(others, TSFM_COLORS))
+    for name, c in series:
+        med = m[m["model"] == name].groupby("horizon")["ce_improvement_pct"].median().reindex(H)
+        ax.plot(H, med, color=c, linewidth=2, marker="o", markersize=4.5, markeredgecolor="white",
+                markeredgewidth=1, label=name.replace("_", " "))
+    ax.axhline(0, color=INK2, linewidth=1)
+    ax.set_xscale("log")
+    ax.set_xticks(H, [str(h) for h in H])
+    ax.minorticks_off()
+    ax.set_xlabel("Horizon h (order-book events)", color=INK, fontsize=10)
+    ax.set_ylabel("Test CE improvement over benchmark (%)", color=INK, fontsize=10)
+    ax.set_title(f"Zero-shot foundation models vs per-stock model "
+                 f"(n = {m['stock'].nunique()} stocks, median)", color=INK, fontsize=10, loc="left")
+    ax.legend(frameon=False, fontsize=9, loc="best")
+    fig.tight_layout()
+    return _save(fig, out)
+
+
 def fig_horizon_per_stock(summary: pd.DataFrame, horizons, out: Path) -> Path:
     plt = _plt()
     s = summary.copy()

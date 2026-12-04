@@ -97,8 +97,24 @@ pooled:                        # Phase 2: one model across stocks (train/pooled.
   finetune_epochs: 5
   finetune_lr: 0.001           # 10x below the from-scratch lr (DEVIATIONS #16)
 
+tsfm:                          # Phase 2: zero-shot foundation-model baselines (scripts/run_tsfm.py)
+  enabled: false
+  n_origins: 2000              # evenly spaced test-day events per stock
+  context: 512                 # events of mid-price history per forecast
+  reference_rep: deepLOB       # per-stock run that supplies test events, labels, gamma, benchmark
+  batch_size: 256
+  chronos2:
+    model_id: amazon/chronos-2 # fetched by slurm/prefetch_models.sh (compute nodes are offline)
+    variants: [mid, mid_cov]   # mid only; mid + past covariates (OFI_1, spread, depth imbalance)
+    dtype: float32
+  fluxion_tide:                # plug-in (lobpred.tsfm.base.Forecaster contract); skipped if no checkpoint
+    checkpoint: null
+    factory: null              # "module.path:function" returning a Forecaster
+    covariates: false          # also run a covariate variant
+
 eval:
   mcs_levels: [0.95, 0.99]
   mcs_block_size: null         # null: Politis-White optimal length on the aggregated losses; reported
   mcs_reps: 1000
+  tsfm_aggregate: 1            # TSFM origins are >= 100 events apart: no block averaging
   mcs_aggregate: 100           # per-event losses averaged over blocks of 100 events before the MCS (DEVIATIONS #14)

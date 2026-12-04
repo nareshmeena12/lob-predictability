@@ -40,22 +40,40 @@ def find_preds(runs_dirs: Path | list[Path], stocks: list[str] | None = None,
     return dict(out)
 
 
+def _tsfm_preds(cfg: dict, stocks: list[str] | None) -> dict[str, dict[str, Path]]:
+    """Foundation-model preds + the per-stock reference run, for stocks that have both."""
+    runs = Path(cfg["paths"]["runs"])
+    tsfm = find_preds(runs / "tsfm", stocks)
+    ref = find_preds(runs / "train", list(tsfm), models=[cfg["tsfm"].get("reference_rep", "deepLOB")])
+    return {s: {**ref.get(s, {}), **m} for s, m in tsfm.items() if s in ref}
+
+
 def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None = None,
              tables_dir: Path | None = None, reps: int | None = None, aggregate: int | None = None,
-             block_size: int | None = None, force: bool = False, log=print) -> dict[str, pd.DataFrame]:
+             block_size: int | None = None, force: bool = False, kind: str = "main",
+             log=print) -> dict[str, pd.DataFrame]:
+    """kind 'main': per-stock + pooled models on every test event -> metrics/mcs tables.
+    kind 'tsfm': foundation models vs the reference per-stock run on the TSFM origins only
+    -> tsfm_metrics/tsfm_mcs tables."""
     ev = cfg["eval"]
+    prefix = "" if kind == "main" else f"{kind}_"
+    if kind == "tsfm":
+        aggregate = aggregate or ev.get("tsfm_aggregate", 1)
     runs_dirs = [Path(runs_dir)] if runs_dir else [Path(cfg["paths"]["runs"]) / d for d in MODEL_DIRS]
     tables = Path(tables_dir or cfg["paths"]["tables"])
-    cache = tables / "eval"
+    cache = tables / f"eval{'_' + kind if prefix else ''}"
     cache.mkdir(parents=True, exist_ok=True)
     reps = reps or ev["mcs_reps"]
     aggregate = aggregate or ev.get("mcs_aggregate", 100)
     block_size = block_size or ev.get("mcs_block_size")
     levels = tuple(ev["mcs_levels"])
-    found = find_preds(runs_dirs, stocks)
+    found = find_preds(runs_dirs, stocks) if kind == "main" else _tsfm_preds(cfg, stocks)
     if not found:
+        if kind != "main":
+            log(f"{kind}: no predictions to evaluate; skipped")
+            return {}
         raise FileNotFoundError(f"no preds_test.npz under {[str(d) for d in runs_dirs]}")
-    expected = set(cfg["inputs"]["representations"])
+    expected = set(cfg["inputs"]["representations"]) if kind == "main" else set()
     all_m, all_c = [], []
     for stock, files in sorted(found.items()):
         fm, fc = cache / f"{stock}.metrics.parquet", cache / f"{stock}.mcs.parquet"
@@ -80,15 +98,15 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
         all_m.append(pd.read_parquet(fm))
         all_c.append(pd.read_parquet(fc))
     metrics, mcs = pd.concat(all_m, ignore_index=True), pd.concat(all_c, ignore_index=True)
-    for name, df in (("metrics", metrics), ("mcs", mcs)):
+    for name, df in ((f"{prefix}metrics", metrics), (f"{prefix}mcs", mcs)):
         df.to_parquet(tables / f"{name}.parquet")
         df.to_csv(tables / f"{name}.csv", index=False)
     write_json({"git": git_hash(), "stocks": sorted(found), "mcs_reps": reps,
                 "mcs_aggregate": aggregate, "mcs_block_size": block_size, "levels": levels,
                 "block_lengths": sorted(map(int, mcs["block_length"].unique())) if len(mcs) else []},
-               tables / "evaluate.json")
-    log(f"wrote {tables / 'metrics.parquet'} ({len(metrics)} rows), "
-        f"{tables / 'mcs.parquet'} ({len(mcs)} rows)")
+               tables / f"{prefix}evaluate.json")
+    log(f"wrote {tables / f'{prefix}metrics.parquet'} ({len(metrics)} rows), "
+        f"{tables / f'{prefix}mcs.parquet'} ({len(mcs)} rows)")
     return {"metrics": metrics, "mcs": mcs}
 
 
@@ -130,6 +148,12 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
     if "updates_per_price_change" in by_stock:
         p, rho = A.fig_horizon_vs_ratio(by_stock, H, figs / "fig3_horizon_vs_update_ratio.png")
         out.append(p)
+    if (tables / "tsfm_metrics.parquet").exists():
+        tm, tq = pd.read_parquet(tables / "tsfm_metrics.parquet"), pd.read_parquet(tables / "tsfm_mcs.parquet")
+        out += A.write_table(A.summary_tsfm(tm, tq), tables / "summary_tsfm",
+                             "Foundation-model baselines on the TSFM origins: median CE improvement (%) "
+                             "and share of stocks in the 99% MCS")
+        out.append(A.fig_tsfm(tm, figs / "fig5_tsfm_vs_deeplob.png"))
     res = {"git": git_hash(), "n_stocks": int(by_stock["stock"].nunique()),
            "spearman_horizon_vs_updates_per_price_change": {"rho": rho[0], "p": rho[1], "n": rho[2]},
            "predictability_horizon": dict(zip(by_stock["stock"], by_stock["predictability_horizon"])),
@@ -140,7 +164,8 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
         log(f"wrote {f}")
     exp = cfg["runtime"].get("export_root")
     if export and exp:
-        for f in out + [tables / "metrics.csv", tables / "mcs.csv", tables / "evaluate.json"]:
+        for f in out + [tables / f"{p}{n}" for p in ("", "tsfm_", "oop_")
+                        for n in ("metrics.csv", "mcs.csv", "evaluate.json")]:
             if f.exists():
                 dest = Path(exp) / cfg.get("plan", "base") / f.parent.name / f.name
                 dest.parent.mkdir(parents=True, exist_ok=True)

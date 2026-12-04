@@ -25,12 +25,16 @@ def main(argv=None) -> int:
     p.add_argument("--mcs-reps", type=int, help="bootstrap replications (default eval.mcs_reps)")
     p.add_argument("--aggregate", type=int, help="events per loss block mean (default eval.mcs_aggregate)")
     p.add_argument("--block-size", type=int, help="fixed bootstrap block length (default: automatic)")
+    p.add_argument("--kind", choices=["main", "tsfm", "all"], default="all",
+                   help="main: per-stock + pooled models; tsfm: foundation models on their origins")
     p.add_argument("--force", action="store_true")
     args = p.parse_args(argv)
     cfg = config_from_args(args)
-    evaluate(cfg, args.stocks, args.runs_dir and Path(args.runs_dir),
-             args.tables_dir and Path(args.tables_dir), args.mcs_reps, args.aggregate,
-             args.block_size, args.force, log=lambda m: print(m, flush=True))
+    for kind in (["main", "tsfm"] if args.kind == "all" else [args.kind]):
+        evaluate(cfg, args.stocks, args.runs_dir and Path(args.runs_dir),
+                 args.tables_dir and Path(args.tables_dir), args.mcs_reps,
+                 args.aggregate if kind == "main" else None, args.block_size, args.force,
+                 kind=kind, log=lambda m: print(m, flush=True))
     return 0
 
 

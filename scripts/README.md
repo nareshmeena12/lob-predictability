@@ -10,6 +10,7 @@
 | `push_hf.py` / `pull_hf.py` | M4 | box or Colab / GPU machine (private HF dataset + sha256 manifest) |
 | `train.py` | M5–M6 | GPU (one stock × representation per call; a launcher runs ~6 at once) |
 | `train_pooled.py` | Phase 2 | GPU (pooled model on 15 stocks → zero-shot / in-sample predictions → fine-tune the 5 held-out stocks) |
+| `run_tsfm.py` | Phase 2 | GPU (zero-shot Chronos-2 variants, Fluxion-Tide plug-in; needs the per-stock deepLOB runs) |
 | `evaluate.py` | M7 | CPU, a few minutes (metrics + 99%/95% MCS per stock × horizon → `tables/metrics.parquet`, `mcs.parquet`) |
 | `analyse.py` | M8 | CPU (predictability horizons, 3 figures, `summary_by_*.{csv,tex}`; copies to `runtime.export_root`) |
 

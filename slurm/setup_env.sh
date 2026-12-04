@@ -14,14 +14,20 @@ fi
 source "$LOB_VENV/bin/activate"
 cd "$LOB_ROOT"
 python -m pip install --upgrade pip
-python -m pip install -e .      # torch comes from the module (system site packages), not pip
+TORCH_BEFORE=$(python -c "import torch; print(torch.__version__)")
+python -m pip install -e ".[tsfm]"   # torch comes from the module (system site packages), not pip
+TORCH_AFTER=$(python -c "import torch; print(torch.__version__)")
+if [ "$TORCH_BEFORE" != "$TORCH_AFTER" ]; then
+  echo "ERROR: pip replaced the module's torch ($TORCH_BEFORE -> $TORCH_AFTER)"; exit 1
+fi
 mkdir -p logs "$HOME/lob-results"
 python - <<'PY'
 import importlib, sys, torch
 print("python", sys.version.split()[0])
 print("torch", torch.__version__, "| CUDA build", torch.version.cuda,
       "| cuda available here:", torch.cuda.is_available(), "(False on a login node is fine)")
-for m in ["numpy", "numba", "polars", "pyarrow", "scipy", "arch", "huggingface_hub", "yaml", "matplotlib"]:
+for m in ["numpy", "numba", "polars", "pyarrow", "scipy", "arch", "huggingface_hub", "yaml", "matplotlib",
+          "transformers", "chronos"]:
     mod = importlib.import_module(m)
     print(f"{m:16s}", getattr(mod, "__version__", "?"))
 import lobpred

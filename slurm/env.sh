@@ -10,3 +10,9 @@ source "$LOB_VENV/bin/activate"
 cd "$LOB_ROOT"
 mkdir -p logs
 export PYTHONUNBUFFERED=1
+# Hugging Face cache on scratch (models from slurm/prefetch_models.sh). Inside a Slurm job
+# (compute node, no internet) never try the network.
+export HF_HOME="${HF_HOME:-$PSCRATCH/hf-cache}"
+if [ -n "${SLURM_JOB_ID:-}" ]; then
+  export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+fi
