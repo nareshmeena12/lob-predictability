@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..build import all_days
 from ..config import REPO_ROOT
 from ..runlog import git_hash, write_json
 from . import analysis as A
@@ -54,7 +55,8 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
              log=print) -> dict[str, pd.DataFrame]:
     """kind 'main': per-stock + pooled models on every test event -> metrics/mcs tables.
     kind 'tsfm': foundation models vs the reference per-stock run on the TSFM origins only
-    -> tsfm_metrics/tsfm_mcs tables."""
+    -> tsfm_metrics/tsfm_mcs tables.
+    kind 'oop': per-stock models on the out-of-period days -> oop_metrics/oop_mcs tables."""
     ev = cfg["eval"]
     prefix = "" if kind == "main" else f"{kind}_"
     if kind == "tsfm":
@@ -67,7 +69,12 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
     aggregate = aggregate or ev.get("mcs_aggregate", 100)
     block_size = block_size or ev.get("mcs_block_size")
     levels = tuple(ev["mcs_levels"])
-    found = find_preds(runs_dirs, stocks) if kind == "main" else _tsfm_preds(cfg, stocks)
+    if kind == "main":
+        found = find_preds(runs_dirs, stocks)
+    elif kind == "tsfm":
+        found = _tsfm_preds(cfg, stocks)
+    else:
+        found = find_preds(Path(cfg["paths"]["runs"]) / kind, stocks)
     if not found:
         if kind != "main":
             log(f"{kind}: no predictions to evaluate; skipped")
@@ -128,7 +135,9 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
     stats_path = Path(stats_path or Path(cfg["paths"]["meta"]) / "stock_day_stats.parquet")
     chars = None
     if stats_path.exists():
-        chars = A.stock_characteristics(pd.read_parquet(stats_path), _stock_entries(cfg))
+        st = pd.read_parquet(stats_path)
+        st = st[st["day"].isin(all_days(cfg))] if "day" in st else st   # plan days only (not 2019)
+        chars = A.stock_characteristics(st, _stock_entries(cfg))
     else:
         log(f"WARNING {stats_path} missing: no stock characteristics / figure 3")
     H = sorted(int(h) for h in metrics["horizon"].unique())
@@ -148,6 +157,15 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
     if "updates_per_price_change" in by_stock:
         p, rho = A.fig_horizon_vs_ratio(by_stock, H, figs / "fig3_horizon_vs_update_ratio.png")
         out.append(p)
+    if (tables / "oop_metrics.parquet").exists():
+        om = pd.read_parquet(tables / "oop_metrics.parquet")
+        sk = Path(cfg["paths"]["runs"]) / "oop" / "skipped.json"
+        out += A.write_table(A.summary_oop(om), tables / "summary_oop",
+                             "Out-of-period days: median CE improvement (%) of the trained per-stock "
+                             "models over the 2025 train+val benchmark")
+        if sk.exists():
+            shutil.copy2(sk, tables / "oop_skipped.json")
+            out.append(tables / "oop_skipped.json")
     if (tables / "tsfm_metrics.parquet").exists():
         tm, tq = pd.read_parquet(tables / "tsfm_metrics.parquet"), pd.read_parquet(tables / "tsfm_mcs.parquet")
         out += A.write_table(A.summary_tsfm(tm, tq), tables / "summary_tsfm",

@@ -96,7 +96,7 @@ def test_end_to_end(tmp_path):
                                  "paths.meta": str(tmp_path / "meta"),
                                  "paths.runs": str(tmp_path / "runs")})
     cfg["runtime"]["export_root"] = tmp_path / "export"
-    stats = pd.DataFrame({"symbol": ["AAA", "BBB", "CCC"] * 2, "day": ["d1"] * 3 + ["d2"] * 3,
+    stats = pd.DataFrame({"symbol": ["AAA", "BBB", "CCC"] * 2, "day": ["2025-12-08"] * 3 + ["2025-12-09"] * 3,
                           "updates_per_price_change": [2.0, 5.0, 20.0, 2.2, 4.0, 25.0],
                           "relative_tick": [1e-4, 5e-4, 1e-3] * 2, "n_events": [1e5] * 6})
     (tmp_path / "meta").mkdir()

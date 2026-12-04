@@ -30,3 +30,6 @@ pooled:
 
 tsfm:
   enabled: false
+
+oop:
+  enabled: false

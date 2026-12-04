@@ -42,6 +42,19 @@ def test_file_names():
     assert dl.resolve_names(["2025-12-08"], listing) == {"2025-12-08": "S120825-v50.txt.gz"}
     with pytest.raises(SystemExit):
         dl.resolve_names(["2025-12-09"], listing)
+    listing += ["12302019.NASDAQ_ITCH50.gz", "01302020.NASDAQ_ITCH50.gz"]
+    assert dl.resolve_names(["2019-12-30", "2020-01-30"], listing) == {
+        "2019-12-30": "12302019.NASDAQ_ITCH50.gz", "2020-01-30": "01302020.NASDAQ_ITCH50.gz"}
+    html = '<a href="S120825-v50.txt.gz">x</a><a href="12302019.NASDAQ_ITCH50.gz">y</a>'
+    monkey = dl.re.findall(r"S\d{6}-v50[^\"<>/]*?\.gz|\d{8}\.NASDAQ_ITCH50\.gz", html)
+    assert sorted(monkey) == ["12302019.NASDAQ_ITCH50.gz", "S120825-v50.txt.gz"]
+
+
+def test_raw_path_either_naming(tmp_path):
+    from lobpred.build import raw_path
+    assert raw_path(tmp_path, "2025-12-08").name == "S120825-v50.txt.gz"      # default
+    (tmp_path / "12302019.NASDAQ_ITCH50.gz").write_bytes(b"")
+    assert raw_path(tmp_path, "2019-12-30").name == "12302019.NASDAQ_ITCH50.gz"
 
 
 def test_resume(tmp_path, monkeypatch):

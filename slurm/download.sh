@@ -4,6 +4,7 @@
 #   ssh dtn01.nersc.gov      # then: tmux new -s dl
 #   cd $PSCRATCH/lob-predictability && bash slurm/download.sh
 #   CONFIG=configs/mini.yaml bash slurm/download.sh     # only the 3 mini days
+#   DOWNLOAD_2019=1 bash slurm/download.sh              # + 2019-12-30, 2020-01-30 (out-of-period)
 # Resumable: rerun after a disconnect, finished files are skipped (size check).
 set -uo pipefail
 : "${PSCRATCH:=/pscratch/sd/${USER:0:1}/$USER}"
@@ -20,18 +21,23 @@ if ! "$PY" -c "import yaml" 2>/dev/null; then
   "$PY" -c "import yaml" 2>/dev/null || { echo "need pyyaml: python3 -m pip install --user pyyaml"; exit 1; }
 fi
 CONFIG="${CONFIG:-configs/full.yaml}"
-DAYS=$("$PY" - "$CONFIG" <<'PY'
+DOWNLOAD_2019="${DOWNLOAD_2019:-0}"     # 1: also the out-of-period days (oop.days)
+DAYS=$("$PY" - "$CONFIG" "$DOWNLOAD_2019" <<'PY'
 import sys
 from lobpred.config import read_yaml_tree
-d = read_yaml_tree(sys.argv[1])["data"]["days"]
-print(" ".join(dict.fromkeys(d["train"] + d["val"] + d["test"])))
+c = read_yaml_tree(sys.argv[1])
+d = c["data"]["days"]
+extra = (c.get("oop") or {}).get("days", []) if sys.argv[2] == "1" else []
+print(" ".join(dict.fromkeys(d["train"] + d["val"] + d["test"] + extra)))
 PY
 )
+OOP_FLAG=""
+[ "$DOWNLOAD_2019" = "1" ] && OOP_FLAG="--oop"
 echo "config $CONFIG, days: $DAYS"
-"$PY" scripts/download_itch.py --config "$CONFIG" --runtime perlmutter --list-only
+"$PY" scripts/download_itch.py --config "$CONFIG" --runtime perlmutter $OOP_FLAG --list-only
 pids=()
 for day in $DAYS; do
-  "$PY" scripts/download_itch.py --config "$CONFIG" --runtime perlmutter --days "$day" > "logs/download_$day.log" 2>&1 &
+  "$PY" scripts/download_itch.py --config "$CONFIG" --runtime perlmutter $OOP_FLAG --days "$day" > "logs/download_$day.log" 2>&1 &
   pids+=($!)
   echo "started $day (pid $!) -> logs/download_$day.log"
 done

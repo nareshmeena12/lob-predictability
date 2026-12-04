@@ -39,6 +39,19 @@ def itch_filename(day: str) -> str:
     return "S" + date.fromisoformat(day).strftime("%m%d%y") + "-v50.txt.gz"
 
 
+def itch_archive_filename(day: str) -> str:
+    """'2019-12-30' -> '12302019.NASDAQ_ITCH50.gz' (naming of the 2018-2020 sample files)."""
+    return date.fromisoformat(day).strftime("%m%d%Y") + ".NASDAQ_ITCH50.gz"
+
+
+def raw_path(raw_dir: Path, day: str) -> Path:
+    """The day's raw file under raw_dir in either naming (current name if neither exists)."""
+    for name in (itch_filename(day), itch_archive_filename(day)):
+        if (Path(raw_dir) / name).exists():
+            return Path(raw_dir) / name
+    return Path(raw_dir) / itch_filename(day)
+
+
 def hhmm_ns(s: str) -> int:
     h, m = map(int, s.split(":"))
     return (h * 3600 + m * 60) * 10**9
@@ -142,7 +155,7 @@ def pass1_jobs(cfg: dict, paths: BuildPaths, days: list[str], symbols: list[str]
     raw_override = raw_override or {}
     jobs = []
     for d in days:
-        raw = Path(raw_override.get(d, cfg["paths"]["raw"] / itch_filename(d)))
+        raw = Path(raw_override.get(d, raw_path(cfg["paths"]["raw"], d)))
         if not raw.exists():
             raise FileNotFoundError(f"{d}: raw file {raw} not found (download_itch.py first)")
         jobs.append({"day": d, "raw": raw, "symbols": symbols, "paths": paths,

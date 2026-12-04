@@ -37,15 +37,18 @@ def list_directory(base_url: str) -> list[str]:
     req = urllib.request.Request(base_url, headers=UA)
     with urllib.request.urlopen(req, timeout=60) as r:
         html = r.read().decode("latin-1")
-    return sorted(set(re.findall(r"S\d{6}-v50[^\"<>/]*?\.gz", html)))
+    return sorted(set(re.findall(r"S\d{6}-v50[^\"<>/]*?\.gz|\d{8}\.NASDAQ_ITCH50\.gz", html)))
 
 
 def resolve_names(days: list[str], listing: list[str]) -> dict[str, str]:
     out = {}
     for d in days:
-        hits = [n for n in listing if n.startswith(file_prefix(d) + "-") and n.endswith(".gz")]
+        archive = date.fromisoformat(d).strftime("%m%d%Y") + ".NASDAQ_ITCH50.gz"   # 2018-2020 samples
+        hits = [n for n in listing if (n.startswith(file_prefix(d) + "-") and n.endswith(".gz"))
+                or n == archive]
         if len(hits) != 1:
-            raise SystemExit(f"{d}: expected exactly one file for {file_prefix(d)}, found {hits}")
+            raise SystemExit(f"{d}: expected exactly one file for {file_prefix(d)} / {archive}, "
+                             f"found {hits}")
         out[d] = hits[0]
     return out
 
@@ -109,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_config_args(p)
     p.add_argument("--days", nargs="+", help="subset of configured days (YYYY-MM-DD)")
+    p.add_argument("--oop", action="store_true",
+                   help="also allow/download the out-of-period days (oop.days, e.g. 2019-12-30)")
     p.add_argument("--list-only", action="store_true", help="resolve names and sizes, no download")
     p.add_argument("--limit-bytes", type=float, help="stop each file after N bytes (smoke test)")
     p.add_argument("--force", action="store_true", help="re-download complete files")
@@ -118,8 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
     base = cfg["data"]["itch_base_url"]
     all_days = [d for split in ("train", "val", "test") for d in cfg["data"]["days"][split]]
-    days = args.days or all_days
-    unknown = set(days) - set(all_days)
+    oop_days = list(cfg.get("oop", {}).get("days") or []) if args.oop else []
+    days = args.days or all_days + oop_days
+    unknown = set(days) - set(all_days) - set(oop_days)
     if unknown:
         raise SystemExit(f"days not in config: {sorted(unknown)}")
 

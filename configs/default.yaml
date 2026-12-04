@@ -112,6 +112,11 @@ tsfm:                          # Phase 2: zero-shot foundation-model baselines (
     factory: null              # "module.path:function" returning a Forecaster
     covariates: false          # also run a covariate variant
 
+oop:                           # Phase 2: out-of-period check (scripts/run_oop.py), inference only
+  enabled: false
+  days: ["2019-12-30", "2020-01-30"]   # Nasdaq sample files MMDDYYYY.NASDAQ_ITCH50.gz
+  reps: [deepLOB, deepOF, deepVOL]     # trained per-stock models to apply
+
 eval:
   mcs_levels: [0.95, 0.99]
   mcs_block_size: null         # null: Politis-White optimal length on the aggregated losses; reported

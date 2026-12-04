@@ -212,6 +212,17 @@ def summary_tsfm(metrics: pd.DataFrame, mcs: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index()
 
 
+def summary_oop(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Per horizon and rep: median CE improvement over the benchmark, share of stocks with an
+    improvement, number of stocks."""
+    m = metrics[metrics["model"] != BENCH]
+    g = m.groupby(["horizon", "model"])["ce_improvement_pct"]
+    out = pd.DataFrame({"median_dCE%": g.median(), "share_improved": g.apply(lambda v: float((v > 0).mean())),
+                        "n_stocks": g.size()}).reset_index()
+    return out.pivot(index="horizon", columns="model").pipe(
+        lambda d: d.set_axis([f"{a}_{b}" for a, b in d.columns], axis=1)).reset_index()
+
+
 TSFM_COLORS = ["#f47230", "#00b894", "#f2a600", "#ee7fac"]   # categorical slots 2-5 (slot 1 = reference)
 
 

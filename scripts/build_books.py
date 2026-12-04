@@ -48,6 +48,9 @@ def parse_args(argv):
     p.add_argument("--allow-truncated", action="store_true",
                    help="accept truncated raw files (slices); never for the real build")
     p.add_argument("--no-check", action="store_true", help="report validation, do not fail")
+    p.add_argument("--allow-missing", action="store_true",
+                   help="symbols absent from a day's directory are logged, not failures "
+                        "(out-of-period days: the stock may not have existed then)")
     p.add_argument("--force", action="store_true")
     return p.parse_args(argv)
 
@@ -150,9 +153,16 @@ def main(argv=None) -> int:
           f"median {built['peak_rss_mb'].median() or 0:,.0f} MB ({built.height} stock-days)")
     print(f"meta tables in {paths.meta}; run log {cfg['paths']['runs'] / run_id}; "
           f"wall time {time.time() - t0:.1f}s")
+    if missing:
+        write_json(missing, paths.meta / f"missing_{'_'.join(days)}.json")
     if not args.no_check:
+        # only the stock-days of this invocation (meta also holds other plans / periods)
+        mine = val.filter(pl.col("symbol").is_in(symbols) & pl.col("day").is_in(days)
+                          & ~pl.col("halted"))
+        if args.allow_missing:
+            mine = mine.filter(pl.col("failed").fill_null("") != "missing")
         try:
-            assert_ok(val.filter(~pl.col("halted")).to_dicts())
+            assert_ok(mine.to_dicts())
         except BookValidationError as e:
             print(f"VALIDATION FAILED: {e}", file=sys.stderr)
             return 1
