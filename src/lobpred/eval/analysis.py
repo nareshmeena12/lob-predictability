@@ -279,11 +279,18 @@ def fig_tsfm(metrics: pd.DataFrame, out: Path) -> Path:
     others = sorted(set(m["model"]) - set(ref))
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
     _style(ax)
-    series = [(r, REP_COLORS[r]) for r in ref] + list(zip(others, TSFM_COLORS))
-    for name, c in series:
+    bases = list(dict.fromkeys(o.removesuffix("_cal") for o in others))
+    color = dict(zip(bases, TSFM_COLORS))
+    series = [(r, REP_COLORS[r], "-", r) for r in ref]
+    for o in others:                      # same hue per model: raw dashed, calibrated solid
+        b = o.removesuffix("_cal")
+        cal = o.endswith("_cal")
+        series.append((o, color.get(b, INK2), "-" if cal else "--",
+                       f"{b.replace('_', ' ')} ({'calibrated' if cal else 'raw'})"))
+    for name, c, ls, label in series:
         med = m[m["model"] == name].groupby("horizon")["ce_improvement_pct"].median().reindex(H)
-        ax.plot(H, med, color=c, linewidth=2, marker="o", markersize=4.5, markeredgecolor="white",
-                markeredgewidth=1, label=name.replace("_", " "))
+        ax.plot(H, med, color=c, linewidth=2, linestyle=ls, marker="o", markersize=4.5,
+                markeredgecolor="white", markeredgewidth=1, label=label)
     ax.axhline(0, color=INK2, linewidth=1)
     ax.set_xscale("log")
     ax.set_xticks(H, [str(h) for h in H])

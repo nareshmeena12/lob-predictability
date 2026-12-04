@@ -89,7 +89,8 @@ def test_tsfm_end_to_end(tmp_path):
                                  "paths.meta": str(tmp_path / "meta"),
                                  "paths.tables": str(tmp_path / "tables"),
                                  "paths.figures": str(tmp_path / "figures"),
-                                 "tsfm.context": 50, "tsfm.n_origins": 40})
+                                 "tsfm.context": 50, "tsfm.n_origins": 40,
+                                 "tsfm.calibration.min_events": 10})
     train_run(cfg, "AAA", "deepLOB", max_epochs=1, device="cpu", log=lambda m: None)
     assert tsfm_stock(cfg, "BBB", Chronos2Forecaster(pipeline=StubPipeline()),
                       log=lambda m: None) is None                     # no books, no run
@@ -112,8 +113,44 @@ def test_tsfm_end_to_end(tmp_path):
     assert (tsfm_dir(cfg, "AAA", "chronos2_cov") / "done.json").exists()
     evaluate(cfg, reps=50, aggregate=1, log=lambda m: None)
     res = evaluate(cfg, reps=50, kind="tsfm", log=lambda m: None)
-    assert set(res["metrics"]["model"]) == {"benchmark", "deepLOB", "chronos2_mid", "chronos2_cov"}
+    assert set(res["metrics"]["model"]) == {"benchmark", "deepLOB", "chronos2_mid", "chronos2_cov",
+                                            "chronos2_mid_cal", "chronos2_cov_cal"}
+    fc = np.load(tsfm_dir(cfg, "AAA", "chronos2_mid") / "forecasts.npz")
+    assert fc["val_qret"].shape[0] > 0 and fc["test_qret"].shape == (z["probs"].shape[0], 9, 3)
+    assert np.array_equal(fc["test_row"], z["row"])
+    zc = np.load(tsfm_dir(cfg, "AAA", "chronos2_cov_cal") / "preds_test.npz")
+    assert np.array_equal(zc["row"], z["row"]) and np.array_equal(zc["labels"], z["labels"])
+    assert np.allclose(zc["probs"].astype(np.float64).sum(-1), 1, atol=1e-2)
+    import json
+    info = json.loads((tsfm_dir(cfg, "AAA", "chronos2_cov_cal") / "done.json").read_text())
+    assert any(h["calibrated"] for h in info["horizons"])
+    assert not np.array_equal(zc["probs"], z["probs"])
+    # rerun: forecasts are reused (no new forecasting), calibration recomputed from the saved file
+    msgs = []
+    tsfm_stock(cfg, "AAA", Chronos2Forecaster(pipeline=StubPipeline()), log=msgs.append)
+    assert msgs[0].endswith("exists")
     assert res["metrics"]["n"].max() <= 40                              # restricted to the origins
     analyse(cfg, export=False, log=lambda m: None)
     assert (tmp_path / "figures" / "fig5_tsfm_vs_deeplob.png").exists()
     assert (tmp_path / "tables" / "summary_tsfm.tex").exists()
+
+
+def test_calibration_recovers_signal():
+    from lobpred.tsfm.calibrate import calibrate
+    rng = np.random.default_rng(0)
+    n, H, Q = 3000, 2, 3
+    gamma = np.array([1.0, np.nan])
+    def make(n):
+        y = rng.integers(0, 3, n)
+        centre = (y - 1) * 0.8 + rng.normal(0, 0.5, n)             # forecast median carries the label
+        q = centre[:, None, None] + np.array([-0.3, 0.0, 0.3])[None, None, :] * 3   # over-dispersed
+        lab = np.stack([y, np.full(n, -1)], 1)
+        return np.repeat(q, H, 1), lab
+    vq, vy = make(n)
+    tq, ty = make(n)
+    raw = np.full((n, H, 3), 1 / 3)
+    p, info = calibrate(vq, vy, tq, gamma, raw)
+    assert info[0]["calibrated"] and not info[1]["calibrated"]
+    ce_cal = -np.log(p[np.arange(n), 0, ty[:, 0]]).mean()
+    assert ce_cal < np.log(3) - 0.2                                  # clearly better than uniform
+    assert np.allclose(p[:, 1], 1 / 3) and np.allclose(p.sum(-1), 1)

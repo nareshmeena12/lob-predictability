@@ -104,6 +104,8 @@ tsfm:                          # Phase 2: zero-shot foundation-model baselines (
   context: 512                 # events of mid-price history per forecast
   reference_rep: deepLOB       # per-stock run that supplies test events, labels, gamma, benchmark
   batch_size: 256
+  calibrate: true              # also forecast the validation origins; multinomial LR -> <model>_cal
+  calibration: {l2: 0.01, min_events: 50}   # tsfm/calibrate.py
   chronos2:
     model_id: amazon/chronos-2 # fetched by slurm/prefetch_models.sh (compute nodes are offline)
     variants: [mid, mid_cov]   # mid only; mid + past covariates (OFI_1, spread, depth imbalance)

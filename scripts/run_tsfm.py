@@ -5,6 +5,9 @@
 Uses the per-stock reference run's labels when it exists, otherwise rebuilds them from the
 books (so it can run in parallel with training). On compute nodes the model must be in the
 local HF cache (slurm/prefetch_models.sh). Skipped unless tsfm.enabled (or --enable).
+With tsfm.calibrate (default) the validation-day origins are forecast too, the raw return
+quantiles are saved (forecasts.npz) and <model>_cal predictions are written; a run without
+forecasts.npz (older output) is redone.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import sys
 
 from lobpred.config import REPO_ROOT, add_config_args, config_from_args
 from lobpred.selection import read_stock_list
-from lobpred.tsfm.run import build_forecasters, get_reference, tsfm_dir, tsfm_stock
+from lobpred.tsfm.run import build_forecasters, calibrate_stock, get_reference, tsfm_complete, tsfm_stock
 
 
 def main(argv=None) -> int:
@@ -39,9 +42,10 @@ def main(argv=None) -> int:
     for s in stocks:
         ref = None
         for f in fcs:
-            out = tsfm_dir(cfg, s, f.name) / "preds_test.npz"
-            if out.exists() and not args.force:
+            if tsfm_complete(cfg, s, f.name) and not args.force:
                 log(f"{s} {f.name}: exists")
+                if cfg["tsfm"].get("calibrate"):
+                    calibrate_stock(cfg, s, f.name, log=log)
                 continue
             ref = ref if ref is not None else get_reference(cfg, s, log=log)
             if ref is None:
