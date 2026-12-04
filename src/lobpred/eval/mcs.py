@@ -77,11 +77,19 @@ def mcs_columns(levels=(0.95, 0.99)) -> list[str]:
             + [f"in_mcs_{round(lv * 100)}" for lv in levels])
 
 
+POOLED_SET = ("pooled", "zeroshot")      # in-sample stocks / held-out stocks of the pooled model
+
+
 def model_sets(models: list[str]) -> dict[str, list[str]]:
     """'core' = benchmark + per-stock representations (Phase 1 definition of predictability);
-    'all' = every model, incl. pooled / zero-shot / fine-tuned (only if there are extras)."""
+    'pooled' = benchmark + the pooled model (in-sample stocks) or its zero-shot predictions
+    (held-out stocks), for the pooled model's own predictability horizon;
+    'all' = every model, incl. pooled / zero-shot / fine-tuned / deepLOB_abs (only if there are extras)."""
     core = [BENCH] + [m for m in CORE if m in models]
     sets = {"core": core}
+    pooled = next((m for m in POOLED_SET if m in models), None)
+    if pooled:
+        sets["pooled"] = [BENCH, pooled]
     extra = sorted(m for m in models if m not in core)
     if extra:
         sets["all"] = core + extra

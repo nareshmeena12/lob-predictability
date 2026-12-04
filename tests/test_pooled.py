@@ -79,8 +79,11 @@ def test_pooled_end_to_end(tmp_path):
     models = res["metrics"].groupby("stock")["model"].apply(set).to_dict()
     assert models["AAA"] == {"benchmark", "deepOF", "pooled"}
     assert models["CCC"] == {"benchmark", "deepOF", "zeroshot", "finetuned"}
-    assert set(res["mcs"]["set"]) == {"core", "all"}
+    assert set(res["mcs"]["set"]) == {"core", "all", "pooled"}
     out = analyse(cfg, export=False, log=lambda m: None)
+    roles = out["by_stock"].set_index("stock")["pooled_role"]
+    assert roles["AAA"] == "in-sample" and roles["CCC"] == "held-out"
+    assert {"AAA", "CCC"} <= set(out["predictability_horizon_pooled"])
     assert (tmp_path / "figures" / "fig4_pooled_vs_per_stock.png").stat().st_size > 10_000
     assert set(out["predictability_horizon"]) == set(stocks)
 
@@ -90,3 +93,7 @@ def test_model_sets():
     assert s["core"] == ["benchmark", "deepLOB", "deepOF", "deepVOL"]
     assert s["all"][-1] == "pooled"
     assert "all" not in model_sets(["benchmark", "deepLOB"])
+    assert s["pooled"] == ["benchmark", "pooled"]
+    z = model_sets(["deepLOB", "deepOF", "deepVOL", "zeroshot", "finetuned", "deepLOB_abs"])
+    assert z["pooled"] == ["benchmark", "zeroshot"] and "deepLOB_abs" in z["all"]
+    assert "deepLOB_abs" not in z["core"] and "pooled" not in model_sets(["deepLOB"])

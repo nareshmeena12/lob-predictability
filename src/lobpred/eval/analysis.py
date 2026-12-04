@@ -1,7 +1,10 @@
 """Predictability horizon per stock and its relation to stock characteristics (SPEC §9).
 
-* Predictability horizon of a stock = largest h at which the benchmark is **excluded**
-  from the 99% MCS (0 if it is never excluded).
+* Predictability horizon of a stock = largest h such that the benchmark is **excluded**
+  from the 99% MCS at every horizon <= h (0 if it is not excluded at the first horizon,
+  h = 10). `n_horizons_predictable` counts all excluded horizons (contiguous or not).
+  Per-stock models: MCS set 'core'; pooled model: set 'pooled' (benchmark vs pooled on the
+  in-sample stocks, vs zero-shot on the held-out stocks).
 * Characteristics: per-stock means over the built days of `stock_day_stats.parquet`
   (updates per mid-price change, relative tick, spread), decile from the plan's stock list (data.stocks_file).
 * Figures (static PNG, light theme, colour = representation in a fixed order):
@@ -37,19 +40,50 @@ def _set(mcs: pd.DataFrame, name: str) -> pd.DataFrame:
     return sub if len(sub) or name == "core" else mcs[mcs["set"] == "core"]
 
 
-def predictability_horizons(mcs: pd.DataFrame, level: int = 99) -> pd.DataFrame:
-    """Per stock: largest h with the benchmark outside the `level`% MCS, and the count of such h.
-    Uses the core set (benchmark + per-stock representations), the Phase 1 definition."""
-    b = _set(mcs, "core")
+def contiguous_horizon(horizons, excluded) -> int:
+    """Largest h with the benchmark excluded at every tested horizon <= h (0 if not at the first)."""
+    best = 0
+    for h, e in sorted(zip(horizons, excluded)):
+        if not e:
+            break
+        best = int(h)
+    return best
+
+
+def predictability_horizons(mcs: pd.DataFrame, level: int = 99, set_name: str = "core") -> pd.DataFrame:
+    """Per stock: predictability horizon (contiguous from the first horizon) with the benchmark
+    outside the `level`% MCS of `set_name`, and the count of excluded horizons.
+    'core' (benchmark + per-stock representations) is the Phase 1 definition."""
+    if set_name != "core" and ("set" not in mcs or not (mcs["set"] == set_name).any()):
+        b = mcs[:0]
+    else:
+        b = _set(mcs, set_name)
     b = b[b["model"] == BENCH]
     out_col = f"in_mcs_{level}"
     rows = []
     for stock, g in b.groupby("stock"):
-        excl = g.loc[~g[out_col].astype(bool), "horizon"]
-        rows.append({"stock": stock, "predictability_horizon": int(excl.max()) if len(excl) else 0,
-                     "n_horizons_predictable": int(len(excl)), "n_horizons_tested": int(len(g))})
+        excl = ~g[out_col].astype(bool)
+        rows.append({"stock": stock,
+                     "predictability_horizon": contiguous_horizon(g["horizon"], excl),
+                     "n_horizons_predictable": int(excl.sum()), "n_horizons_tested": int(len(g))})
     return pd.DataFrame(rows, columns=["stock", "predictability_horizon", "n_horizons_predictable",
                                        "n_horizons_tested"])
+
+
+def pooled_horizons(mcs: pd.DataFrame, level: int = 99) -> pd.DataFrame:
+    """Pooled model's predictability horizon per stock (set 'pooled'): role 'in-sample'
+    (benchmark vs pooled) or 'held-out' (benchmark vs zero-shot)."""
+    cols = ["stock", "predictability_horizon_pooled", "n_horizons_predictable_pooled", "pooled_role"]
+    if "set" not in mcs or not (mcs["set"] == "pooled").any():
+        return pd.DataFrame(columns=cols)
+    p = mcs[mcs["set"] == "pooled"]
+    role = (p[p["model"] != BENCH].groupby("stock")["model"].first()
+            .map({"pooled": "in-sample", "zeroshot": "held-out"}))
+    ph = predictability_horizons(mcs, level, "pooled").rename(columns={
+        "predictability_horizon": "predictability_horizon_pooled",
+        "n_horizons_predictable": "n_horizons_predictable_pooled"})
+    ph["pooled_role"] = ph["stock"].map(role)
+    return ph[cols]
 
 
 def stock_characteristics(stats: pd.DataFrame, stocks: list[dict] | None = None) -> pd.DataFrame:
@@ -65,9 +99,12 @@ def stock_characteristics(stats: pd.DataFrame, stocks: list[dict] | None = None)
 
 
 def summary_by_stock(metrics: pd.DataFrame, mcs: pd.DataFrame, chars: pd.DataFrame | None,
-                     horizons_show=(10, 100)) -> pd.DataFrame:
+                     horizons_show=(10, 50, 100)) -> pd.DataFrame:
     s = pd.DataFrame({"stock": sorted(metrics["stock"].unique())}).merge(
         predictability_horizons(mcs), on="stock", how="left")      # stocks without an MCS: NaN
+    ph = pooled_horizons(mcs)
+    if len(ph):
+        s = s.merge(ph, on="stock", how="left")
     m = metrics[metrics["model"] != BENCH]
     for h in horizons_show:
         piv = m[m["horizon"] == h].pivot(index="stock", columns="model", values="ce_improvement_pct")

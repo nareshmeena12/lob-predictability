@@ -21,7 +21,7 @@ from ..build import all_days
 from ..config import REPO_ROOT
 from ..runlog import git_hash, write_json
 from . import analysis as A
-from .mcs import mcs_columns, stock_mcs
+from .mcs import mcs_columns, model_sets, stock_mcs
 from .metrics import align_stock, load_preds, stock_metrics
 
 
@@ -47,6 +47,14 @@ def _tsfm_preds(cfg: dict, stocks: list[str] | None) -> dict[str, dict[str, Path
     tsfm = find_preds(runs / "tsfm", stocks)
     ref = find_preds(runs / "train", list(tsfm), models=[cfg["tsfm"].get("reference_rep", "deepLOB")])
     return {s: {**ref.get(s, {}), **m} for s, m in tsfm.items() if s in ref}
+
+
+def _cached_sets_ok(fc: Path, files: dict) -> bool:
+    """The cached MCS has every model set the current models call for (e.g. a new 'pooled' set)."""
+    c = pd.read_parquet(fc)
+    if "set" not in c.columns:
+        return False
+    return c.empty or set(c["set"]) >= set(model_sets(list(files)))
 
 
 def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None = None,
@@ -87,7 +95,7 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
         newest = max(p.stat().st_mtime for p in files.values())
         if not force and fm.exists() and fc.exists() and fm.stat().st_mtime >= newest \
                 and set(pd.read_parquet(fm)["model"]) >= set(files) \
-                and "set" in pd.read_parquet(fc).columns:
+                and _cached_sets_ok(fc, files):
             log(f"{stock}: cached")
         else:
             t0 = time.time()
@@ -186,6 +194,10 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
     res = {"git": git_hash(), "n_stocks": int(by_stock["stock"].nunique()),
            "spearman_horizon_vs_updates_per_price_change": {"rho": rho[0], "p": rho[1], "n": rho[2]},
            "predictability_horizon": dict(zip(by_stock["stock"], by_stock["predictability_horizon"])),
+           "predictability_horizon_pooled": (
+               {s: {"horizon": h, "role": r} for s, h, r in zip(by_stock["stock"], by_stock["predictability_horizon_pooled"],
+                                                               by_stock["pooled_role"]) if pd.notna(h)}
+               if "predictability_horizon_pooled" in by_stock else {}),
            "files": [str(p) for p in out]}
     write_json(res, tables / "analysis.json")
     out.append(tables / "analysis.json")

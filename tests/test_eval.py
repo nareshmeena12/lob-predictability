@@ -140,3 +140,26 @@ def test_stock_without_mcs_kept_and_plotted(tmp_path):
     assert (tmp_path / "f2.png").exists()
     empty = A.predictability_horizons(pd.DataFrame(columns=mcs_columns()))
     assert list(empty.columns)[0] == "stock" and empty.empty
+
+
+def test_predictability_horizon_is_contiguous():
+    H9 = [10, 20, 30, 50, 100, 200, 300, 500, 1000]
+    assert A.contiguous_horizon(H9, [True, True, False, True] + [False] * 5) == 20
+    assert A.contiguous_horizon(H9, [False, True, True] + [False] * 6) == 0
+    assert A.contiguous_horizon(H9[::-1], [True] * 9) == 1000          # order of rows does not matter
+    rows = []
+    for s, excl in {"AAA": [True, False, True], "BBB": [False, True, True]}.items():
+        for h, e in zip([10, 20, 30], excl):
+            rows.append({"stock": s, "set": "core", "horizon": h, "model": BENCH, "in_mcs_99": not e})
+            for st, m in (("pooled", "pooled" if s == "AAA" else "zeroshot"),):
+                rows.append({"stock": s, "set": st, "horizon": h, "model": BENCH, "in_mcs_99": e})
+    ph = A.predictability_horizons(pd.DataFrame(rows)).set_index("stock")
+    assert ph.loc["AAA", "predictability_horizon"] == 10 and ph.loc["AAA", "n_horizons_predictable"] == 2
+    assert ph.loc["BBB", "predictability_horizon"] == 0 and ph.loc["BBB", "n_horizons_predictable"] == 2
+    rows += [{"stock": s, "set": "pooled", "horizon": h, "model": m, "in_mcs_99": True}
+             for s, m in (("AAA", "pooled"), ("BBB", "zeroshot")) for h in (10, 20, 30)]
+    pp = A.pooled_horizons(pd.DataFrame(rows)).set_index("stock")
+    assert pp.loc["AAA", "pooled_role"] == "in-sample" and pp.loc["BBB", "pooled_role"] == "held-out"
+    assert pp.loc["AAA", "predictability_horizon_pooled"] == 0              # AAA: excluded only at 20
+    assert pp.loc["BBB", "predictability_horizon_pooled"] == 10
+    assert A.pooled_horizons(pd.DataFrame(rows)[lambda d: d["set"] == "core"]).empty
