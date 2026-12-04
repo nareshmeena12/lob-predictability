@@ -26,7 +26,7 @@ import numpy as np
 import polars as pl
 
 from .features.stats import stock_day_stats
-from .itch.book import rebuild_book, snapshots_to_frame
+from .itch.book import preprocess_book, rebuild_book, snapshots_to_frame
 from .itch.parser import load_msgs, run_pass1, save_msgs
 from .itch.trades import ohlc, trades
 from .itch.validate import plot_spot_check, validate
@@ -188,7 +188,8 @@ def build_stock_day(job: dict) -> dict:
     val = validate(sym, day, cnt, job["order_checks"])
     val.update(halted=halted, n_halt_msgs=n_halt)
     stats = {"symbol": sym, "day": day, "locate": job.get("locate"),
-             **stock_day_stats(snap, msgs, session), "halted": halted}
+             **stock_day_stats(preprocess_book(snap, session), msgs, session),
+             "n_snapshots_raw": int(snap["ts_ns"].size), "halted": halted}
     if job.get("plot"):
         t_ns, px, _, _ = trades(msgs)
         w0, w1 = job["plot"]["window"]

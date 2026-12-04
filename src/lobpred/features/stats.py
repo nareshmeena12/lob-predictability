@@ -1,6 +1,7 @@
 """Stock-day characteristics (SPEC §2.4), computed from session snapshots and messages.
 
-- n_events: snapshots (order-book-clock events) in the session
+- n_events: order-book-clock events in the session after the same-timestamp collapse
+  (`preprocess_book`, the clock the models use)
 - n_mid_changes: events where the mid-price changes; updates_per_price_change = ratio
 - spread in ticks: event-weighted mean / median, time-weighted share at 1 tick
 - relative tick = $0.01 / mean mid

@@ -30,6 +30,11 @@ cfg = load_config("configs/default.yaml", runtime="colab")
 | `02_train.ipynb` | A100 | Builds the list of stock × input runs, skips finished ones, runs ~6 at a time (`lobpred.train.launch`), resumes after disconnects. |
 | `03_evaluate.ipynb` | CPU or any GPU | `lobpred.eval` metrics, MCS and analysis; tables and figures saved to Drive. Extra exploratory plots are fine here. |
 
+## M5–M6 commands
+- Smoke (T4/L4): `notebooks/01_smoke.ipynb`, or `!python scripts/train.py --runtime colab --stock SYM --rep deepLOB --max-epochs 1`.
+- All runs (A100): `notebooks/02_train.ipynb`, or `!python -m lobpred.train.launch --runtime colab --jobs 6`.
+- Runs live in `MyDrive/lob-predictability/results/runs/train/<SYM>__<rep>/`: `last.pt` (resume), `best.pt`, `run.json`, `done.json`, `preds_test.npz`, `stdout.log`.
+
 ## Rules of thumb
 - Run M6 in batches of about 2 hours and check progress on Drive between batches; a disconnect costs at most one epoch per running job.
 - Keep data on `/content` (local SSD). Reading training data from Drive is slow.

@@ -21,7 +21,7 @@ data:
     train: ["2025-11-28", "2025-12-08", "2025-12-09", "2025-12-10"]
     val:   ["2025-12-11"]
     test:  ["2025-12-12"]
-  session: {start: "10:00", end: "15:30", half_day_end: "12:30"}   # ET; VERIFY vs paper
+  session: {start: "09:40", end: "15:50", half_day_end: "12:50"}   # ET; paper App. A.3: 9:30-16:00 minus first/last 10 min
   rth: {start: "09:30", end: "16:00", half_day_end: "13:00"}       # census trades / OHLC
   half_days: ["2025-11-28"]
   stocks_file: configs/stocks.yaml
@@ -50,7 +50,7 @@ hf:
 
 labels:
   horizons: [10, 20, 30, 50, 100, 200, 300, 500, 1000]
-  smoothing_window: 5          # VERIFY exact formula, paper Sec. 3.2.2
+  smoothing_k: 5               # mbar = mean of m_{t+h-k..t+h+k} (11 events), paper Sec. 3.2.2
   gamma_quantiles: [0.33, 0.66]
 
 inputs:
@@ -60,9 +60,11 @@ inputs:
 
 model:
   conv_filters: 32
-  inception_filters: 32        # VERIFY vs paper Table 13
+  inception_filters: 64        # paper Table 13 (3 branches x 64 -> 192)
   lstm_hidden: 64
   leaky_slope: 0.01
+  bn_momentum: 0.4             # = Keras momentum 0.6 (paper App. A.9)
+  dropout: 0.2                 # after the inception block (App. A.9)
 
 train:
   seed: 0

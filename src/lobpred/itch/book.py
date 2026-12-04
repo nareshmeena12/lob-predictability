@@ -248,6 +248,24 @@ def rebuild_book(msgs: dict[str, np.ndarray], session: tuple[int, int] = (0, DAY
     return snap, counters
 
 
+def preprocess_book(book: dict[str, np.ndarray], session: tuple[int, int]) -> dict[str, np.ndarray]:
+    """Session filter, same-timestamp collapse (keep last), drop crossed / one-sided states.
+
+    This defines the event clock used by the models (paper App. A.3: states at the same
+    nanosecond are collapsed onto the last; crossed states removed). Works on any dict of
+    row-aligned arrays with ts_ns, ask_p, bid_p ((n, L) arrays).
+    """
+    ts = book["ts_ns"]
+    keep = (ts >= session[0]) & (ts < session[1])
+    # last state per timestamp: a row is kept if the next row has a different ts
+    last = np.ones(ts.size, bool)
+    last[:-1] = ts[1:] != ts[:-1]
+    keep &= last
+    a1, b1 = book["ask_p"][:, 0], book["bid_p"][:, 0]
+    keep &= (a1 > 0) & (b1 > 0) & (b1 < a1)
+    return {k: v[keep] for k, v in book.items()}
+
+
 def snapshots_to_frame(snap: dict[str, np.ndarray]) -> pl.DataFrame:
     """SPEC §2.3 schema: ask_p_1..L, ask_q_1..L, bid_p_1..L, bid_q_1..L as columns."""
     cols = {c: snap[c] for c in ("ts_ns", "etype", "eside", "eprice", "eshares")}

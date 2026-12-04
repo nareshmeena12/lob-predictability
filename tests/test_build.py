@@ -207,8 +207,8 @@ def test_halt_info():
 def test_itch_filename_and_half_day():
     cfg = load_config()
     assert itch_filename("2025-11-28") == "S112825-v50.txt.gz"
-    assert session_window(cfg, "2025-11-28")[1] == hhmm_ns("12:30")
-    assert session_window(cfg, "2025-12-08") == (hhmm_ns("10:00"), hhmm_ns("15:30"))
+    assert session_window(cfg, "2025-11-28") == (hhmm_ns("09:40"), hhmm_ns("12:50"))
+    assert session_window(cfg, "2025-12-08") == (hhmm_ns("09:40"), hhmm_ns("15:50"))
 
 
 # ------------------------------------------------------------------ manifest

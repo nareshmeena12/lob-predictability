@@ -64,7 +64,6 @@ def read_json(path: str | Path) -> Any:
 
 
 def _default(o):
-    try:
-        return o.item()          # numpy scalars
-    except AttributeError:
-        return str(o)
+    if hasattr(o, "tolist"):     # numpy arrays / scalars, torch tensors
+        return o.tolist()
+    return str(o)                # Paths, dtypes, ...
