@@ -16,3 +16,22 @@ data:
   stocks_file: configs/stocks_databento.yaml
   n_stocks: 20
   half_days: ["2025-11-28", "2025-12-24"]   # session 09:40-12:50
+  days_window: W5                # data.days = the last window (pooled / TSFM run there)
+
+windows_file: configs/databento_windows.yaml   # scripts/databento_windows.py (from the data)
+databento_windows: {n: 5, block: 20, n_val: 5, n_test: 5, seed: 0}
+databento: {halt_gap_s: 300}     # session gap without book events that marks a stock-day halted
+
+train:
+  train_downsample: 10           # paper value (App. A.5); 20 training days per window
+  max_epochs: 30
+  patience: 5
+
+pooled:
+  enabled: true                  # last window only (W5 has phase2: true); deepOF, 15 / 5 rule
+
+tsfm:
+  enabled: true                  # last window only; raw + calibrated, 2,000 origins per stock
+
+oop:
+  enabled: false

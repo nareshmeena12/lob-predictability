@@ -198,3 +198,32 @@ def test_crosscheck_alignment():
     r = compare_books(itch, dbn)
     assert r["best_agree"] == pytest.approx(0.75) and r["top10_agree"] == pytest.approx(0.75)
     assert r["event_ratio"] == 1 and r["mid_change_ratio"] == 1 and r["n_compared"] == 4
+
+
+# ------------------------------------------------------------------ B5 windows
+def test_paper_windows():
+    from lobpred.databento.windows import calendar_days, paper_windows
+    days = calendar_days()
+    assert len(days) == 123 and "2025-11-27" not in days and days[0] == "2025-11-03" and days[-1] == "2026-04-30"
+    w = paper_windows(days)
+    assert list(w) == ["W1", "W2", "W3", "W4", "W5"] and [v["phase2"] for v in w.values()] == [False] * 4 + [True]
+    for v in w.values():
+        assert len(v["train"]) == 15 and len(v["val"]) == 5 and len(v["test"]) == 5
+        blk = sorted(v["train"] + v["val"])
+        assert days.index(blk[-1]) - days.index(blk[0]) == 19                # 20 consecutive trading days
+        assert days.index(v["test"][0]) == days.index(blk[-1]) + 1            # test = the next 5 days
+        assert not set(v["test"]) & set(blk)
+    assert w["W1"]["train"][0] == "2025-11-03" or w["W1"]["val"][0] == "2025-11-03"
+    assert w["W5"]["test"][-1] == "2026-04-30"
+    assert paper_windows(days) == w                                           # seeded
+
+
+def test_databento_config():
+    from lobpred.config import load_config
+    c = load_config("configs/databento.yaml")
+    assert c["plan"] == "databento" and c["train"]["train_downsample"] == 10
+    assert c["data"]["days"] == {k: c["windows"]["W5"][k] for k in ("train", "val", "test")}
+    assert str(c["paths"]["books"]).replace("\\", "/").endswith("data/databento/books")
+    w2, w5 = load_config("configs/databento.yaml", window="W2"), load_config("configs/databento.yaml", window="W5")
+    assert not w2["pooled"]["enabled"] and not w2["tsfm"]["enabled"]
+    assert w5["pooled"]["enabled"] and w5["tsfm"]["enabled"] and w5["paths"]["runs"].parent.name == "W5"

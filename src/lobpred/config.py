@@ -4,11 +4,11 @@ Experiment files (`configs/full.yaml`, the default, and `configs/mini.yaml`) sta
 `extends: default.yaml` and override only what differs. Dicts merge recursively; lists
 and scalars replace.
 
-Rolling windows (`windows:` in the experiment file, `--window W2`): a window replaces the
-train/val/test days and moves the per-run results (runs, tables, figures) to
-`<plan results>/<window>/`. A window with `subdir: null` (W1) is the plan itself. Phase 2
-stages (pooled, TSFM, out-of-period) stay on the plan's own days: they are switched off in
-any other window.
+Rolling windows (`windows:` in the experiment file or a `windows_file:`, `--window W2`): a
+window replaces the train/val/test days and moves the per-run results (runs, tables, figures)
+to `<plan results>/<window>/`. A window with `subdir: null` (W1 of the ITCH study) is the plan
+itself. Phase 2 stages (pooled, TSFM, out-of-period) run only in windows with `phase2: true`
+(default: only the subdir-null window); they are switched off in every other window.
 
 Paths in `paths:` are resolved to absolute `pathlib.Path`s so callers never
 depend on the current working directory: data paths (raw, books, meta) go under
@@ -57,7 +57,22 @@ def read_yaml_tree(path: str | Path, _seen: tuple = ()) -> dict[str, Any]:
     parent = cfg.pop("extends", None)
     if parent:
         cfg = _merge(read_yaml_tree(path.parent / parent, _seen + (path,)), cfg)
+    if not _seen:
+        _load_windows_file(cfg)
     return cfg
+
+
+def _load_windows_file(cfg: dict) -> None:
+    """`windows_file:` (repo-relative YAML with `windows:`) fills `windows`; `data.days_window`
+    names the window whose days become the plan's `data.days`."""
+    f = cfg.get("windows_file")
+    if f and (REPO_ROOT / f).exists():
+        with open(REPO_ROOT / f, encoding="utf-8") as fh:
+            cfg["windows"] = (yaml.safe_load(fh) or {}).get("windows") or {}
+    dw = (cfg.get("data") or {}).get("days_window")
+    if dw and dw in (cfg.get("windows") or {}):
+        w = cfg["windows"][dw]
+        cfg["data"]["days"] = {s: list(w[s]) for s in ("train", "val", "test")}
 
 
 def _expand(value: str) -> str:
@@ -99,6 +114,7 @@ def apply_window(cfg: dict[str, Any], name: str | None) -> dict[str, Any]:
         for k in WINDOW_KEYS:
             p = Path(cfg["paths"][k])
             cfg["paths"][k] = p.parent / sub / p.name
+    if not w.get("phase2", sub is None):
         for stage in ("pooled", "tsfm", "oop"):
             if isinstance(cfg.get(stage), dict):
                 cfg[stage]["enabled"] = False
