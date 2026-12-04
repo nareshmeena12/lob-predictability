@@ -86,5 +86,6 @@ train:
 
 eval:
   mcs_levels: [0.95, 0.99]
-  mcs_block_size: null         # choose from loss autocorrelation; report the value
+  mcs_block_size: null         # null: Politis-White optimal length on the aggregated losses; reported
   mcs_reps: 1000
+  mcs_aggregate: 100           # per-event losses averaged over blocks of 100 events before the MCS (DEVIATIONS #14)

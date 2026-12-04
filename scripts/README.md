@@ -9,13 +9,15 @@
 | `build_books.py` | M3 | box (one process per day file, then a pool over stock-days); `--pilot` for 3 stocks × 1 day |
 | `push_hf.py` / `pull_hf.py` | M4 | box or Colab / GPU machine (private HF dataset + sha256 manifest) |
 | `train.py` | M5–M6 | GPU (one stock × representation per call; a launcher runs ~6 at once) |
-| `evaluate.py` | M7 | CPU |
-| `analyse.py` | M8 | CPU |
+| `evaluate.py` | M7 | CPU, a few minutes (metrics + 99%/95% MCS per stock × horizon → `tables/metrics.parquet`, `mcs.parquet`) |
+| `analyse.py` | M8 | CPU (predictability horizons, 3 figures, `summary_by_*.{csv,tex}`; copies to `runtime.export_root`) |
 
-Every script takes `--runtime local|box|colab`, `--set key=value` config overrides and a tiny mode
+Every script takes `--runtime local|box|colab|perlmutter`, `--set key=value` config overrides and a tiny mode
 (`--raw DAY=slice.gz`, `--limit-messages 1e6`, `--stocks AAPL`), skips finished outputs unless
 `--force`, and prints its wall time.
 
 Order for the data build: `download_itch.py --days 2025-12-08` → `census.py` → `select_stocks.py`
 → `build_books.py --pilot --stocks A B C` (check the OHLC table and plots) → `download_itch.py` →
 `build_books.py` → `push_hf.py`. The Colab fallback is `notebooks/00_build_data_colab.ipynb`.
+
+On Perlmutter the whole sequence is in `slurm/README.md`.

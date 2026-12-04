@@ -196,6 +196,19 @@ def test_resume_reproduces_uninterrupted_run(tmp_path):
     assert pa["labels"].shape == pa["probs"].shape[:2] and pa["labels"].dtype == np.int8
     assert pa["days"].tolist() == DAYS["test"] and (pa["day_idx"] == 0).all()
     assert pa["class_freq_train"].shape == (9, 3)
+    ct, cv = pa["class_count_train"], pa["class_count_val"]
+    assert ct.shape == cv.shape == (9, 3) and ct.dtype == np.int64
+    # counts cover every labelled event (not only the downsampled windows)
+    assert ct[0].sum() > cfg["train"]["train_downsample"] * 0.9 * (pa["class_freq_train"][0] > 0).sum()
+    assert np.allclose(cv / np.maximum(cv.sum(1, keepdims=True), 1), pa["class_freq_val"], atol=0.15)
+    # the evaluator runs on real training output
+    from lobpred.eval.pipeline import evaluate
+    import shutil
+    (tmp_path / "ev" / "SYN__deepOF").mkdir(parents=True)
+    shutil.copy(tmp_path / "res" / "preds_test.npz", tmp_path / "ev" / "SYN__deepOF")
+    res = evaluate(cfg, runs_dir=tmp_path / "ev", tables_dir=tmp_path / "tables", reps=50, aggregate=1,
+                   log=lambda m: None)
+    assert set(res["metrics"]["model"]) == {"benchmark", "deepOF"}
     # a finished run is skipped
     again = train_run(cfg, "SYN", "deepOF", run_dir=tmp_path / "res", **kw)
     assert again == json.loads((tmp_path / "res" / "done.json").read_text())

@@ -1,0 +1,140 @@
+"""Evaluate all finished runs (M7) and build tables/figures (M8); called by scripts/ and notebooks.
+
+evaluate(cfg) : <runs>/train/<STOCK>__<rep>/preds_test.npz
+                -> <tables>/eval/<STOCK>.metrics.parquet, <STOCK>.mcs.parquet (cached per stock)
+                -> <tables>/metrics.{parquet,csv}, <tables>/mcs.{parquet,csv}
+analyse(cfg)  : metrics + mcs + meta/stock_day_stats.parquet + configs/stocks.yaml
+                -> <tables>/summary_by_stock.{csv,tex}, summary_by_horizon.{csv,tex},
+                   <figures>/fig1..3*.png, <tables>/analysis.json; copies to export_root.
+"""
+
+from __future__ import annotations
+
+import shutil
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import pandas as pd
+
+from ..config import REPO_ROOT
+from ..runlog import git_hash, write_json
+from . import analysis as A
+from .mcs import stock_mcs
+from .metrics import align_stock, load_preds, stock_metrics
+
+
+def find_preds(runs_dir: Path, stocks: list[str] | None = None) -> dict[str, dict[str, Path]]:
+    """{stock: {rep: preds path}} for every run directory with test predictions."""
+    out: dict[str, dict[str, Path]] = defaultdict(dict)
+    for f in sorted(Path(runs_dir).glob("*__*/preds_test.npz")):
+        stock, _, rep = f.parent.name.partition("__")
+        if stocks is None or stock in stocks:
+            out[stock][rep] = f
+    return dict(out)
+
+
+def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None = None,
+             tables_dir: Path | None = None, reps: int | None = None, aggregate: int | None = None,
+             block_size: int | None = None, force: bool = False, log=print) -> dict[str, pd.DataFrame]:
+    ev = cfg["eval"]
+    runs_dir = Path(runs_dir or Path(cfg["paths"]["runs"]) / "train")
+    tables = Path(tables_dir or cfg["paths"]["tables"])
+    cache = tables / "eval"
+    cache.mkdir(parents=True, exist_ok=True)
+    reps = reps or ev["mcs_reps"]
+    aggregate = aggregate or ev.get("mcs_aggregate", 100)
+    block_size = block_size or ev.get("mcs_block_size")
+    levels = tuple(ev["mcs_levels"])
+    found = find_preds(runs_dir, stocks)
+    if not found:
+        raise FileNotFoundError(f"no preds_test.npz under {runs_dir}")
+    expected = set(cfg["inputs"]["representations"])
+    all_m, all_c = [], []
+    for stock, files in sorted(found.items()):
+        fm, fc = cache / f"{stock}.metrics.parquet", cache / f"{stock}.mcs.parquet"
+        newest = max(p.stat().st_mtime for p in files.values())
+        if not force and fm.exists() and fc.exists() and fm.stat().st_mtime >= newest \
+                and set(pd.read_parquet(fm)["model"]) >= set(files):
+            log(f"{stock}: cached")
+        else:
+            t0 = time.time()
+            if set(files) != expected:
+                log(f"{stock}: WARNING only {sorted(files)} finished")
+            aligned = align_stock({r: load_preds(p) for r, p in files.items()})
+            m = pd.DataFrame(stock_metrics(stock, aligned))
+            c = pd.DataFrame(stock_mcs(stock, aligned, levels, reps, aggregate, block_size,
+                                       seed=cfg["train"]["seed"]))
+            m.to_parquet(fm)
+            c.to_parquet(fc)
+            bl = sorted(c["block_length"].unique()) if len(c) else []
+            log(f"{stock}: {len(aligned['labels']):,} test events, reps {sorted(files)}, "
+                f"MCS block length {bl} x {aggregate} events, {time.time() - t0:.1f}s")
+        all_m.append(pd.read_parquet(fm))
+        all_c.append(pd.read_parquet(fc))
+    metrics, mcs = pd.concat(all_m, ignore_index=True), pd.concat(all_c, ignore_index=True)
+    for name, df in (("metrics", metrics), ("mcs", mcs)):
+        df.to_parquet(tables / f"{name}.parquet")
+        df.to_csv(tables / f"{name}.csv", index=False)
+    write_json({"git": git_hash(), "stocks": sorted(found), "mcs_reps": reps,
+                "mcs_aggregate": aggregate, "mcs_block_size": block_size, "levels": levels,
+                "block_lengths": sorted(map(int, mcs["block_length"].unique())) if len(mcs) else []},
+               tables / "evaluate.json")
+    log(f"wrote {tables / 'metrics.parquet'} ({len(metrics)} rows), "
+        f"{tables / 'mcs.parquet'} ({len(mcs)} rows)")
+    return {"metrics": metrics, "mcs": mcs}
+
+
+def _stock_entries(cfg: dict) -> list[dict]:
+    import yaml
+    f = REPO_ROOT / cfg["data"]["stocks_file"]
+    if not f.exists():
+        return []
+    doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+    return [s for s in doc.get("stocks") or [] if isinstance(s, dict)]
+
+
+def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None = None,
+            stats_path: Path | None = None, export: bool = True, log=print) -> dict:
+    tables = Path(tables_dir or cfg["paths"]["tables"])
+    figs = Path(figures_dir or cfg["paths"]["figures"])
+    metrics = pd.read_parquet(tables / "metrics.parquet")
+    mcs = pd.read_parquet(tables / "mcs.parquet")
+    stats_path = Path(stats_path or Path(cfg["paths"]["meta"]) / "stock_day_stats.parquet")
+    chars = None
+    if stats_path.exists():
+        chars = A.stock_characteristics(pd.read_parquet(stats_path), _stock_entries(cfg))
+    else:
+        log(f"WARNING {stats_path} missing: no stock characteristics / figure 3")
+    H = sorted(int(h) for h in metrics["horizon"].unique())
+    by_stock = A.summary_by_stock(metrics, mcs, chars)
+    by_h = A.summary_by_horizon(metrics, mcs)
+    out = []
+    out += A.write_table(by_stock, tables / "summary_by_stock",
+                         "Per stock: predictability horizon (99% MCS), CE improvement (%) over the "
+                         "train+val benchmark, characteristics")
+    out += A.write_table(by_h, tables / "summary_by_horizon",
+                         "Per horizon: median CE improvement (%) and share of stocks in the 99% MCS")
+    out.append(A.fig_ce_improvement(metrics, figs / "fig1_ce_improvement_vs_horizon.png"))
+    out.append(A.fig_horizon_per_stock(by_stock, H, figs / "fig2_predictability_horizon.png"))
+    rho = (float("nan"),) * 2 + (0,)
+    if "updates_per_price_change" in by_stock:
+        p, rho = A.fig_horizon_vs_ratio(by_stock, H, figs / "fig3_horizon_vs_update_ratio.png")
+        out.append(p)
+    res = {"git": git_hash(), "n_stocks": int(by_stock["stock"].nunique()),
+           "spearman_horizon_vs_updates_per_price_change": {"rho": rho[0], "p": rho[1], "n": rho[2]},
+           "predictability_horizon": dict(zip(by_stock["stock"], by_stock["predictability_horizon"])),
+           "files": [str(p) for p in out]}
+    write_json(res, tables / "analysis.json")
+    out.append(tables / "analysis.json")
+    for f in out:
+        log(f"wrote {f}")
+    exp = cfg["runtime"].get("export_root")
+    if export and exp:
+        for f in out + [tables / "metrics.csv", tables / "mcs.csv", tables / "evaluate.json"]:
+            if f.exists():
+                dest = Path(exp) / f.parent.name / f.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dest)
+        log(f"copied tables and figures to {exp}")
+    return {"by_stock": by_stock, "by_horizon": by_h, **res}

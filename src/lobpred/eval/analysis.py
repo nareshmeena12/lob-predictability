@@ -1,1 +1,207 @@
-"""Predictability horizon per stock and its relation to stock characteristics; figures."""
+"""Predictability horizon per stock and its relation to stock characteristics (SPEC §9).
+
+* Predictability horizon of a stock = largest h at which the benchmark is **excluded**
+  from the 99% MCS (0 if it is never excluded).
+* Characteristics: per-stock means over the built days of `stock_day_stats.parquet`
+  (updates per mid-price change, relative tick, spread), decile from configs/stocks.yaml.
+* Figures (static PNG, light theme, colour = representation in a fixed order):
+  1. CE improvement over the benchmark vs horizon: median across stocks with IQR band.
+  2. Predictability horizon per stock (stocks in decile order).
+  3. Predictability horizon vs updates-per-price-change ratio, Spearman rho.
+* Tables: per-stock summary and per-horizon summary as CSV + LaTeX.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .metrics import BENCH
+
+REP_ORDER = ["deepLOB", "deepOF", "deepVOL"]
+# dataviz reference palette, categorical slots 1-3 (validated all-pairs for 3 series)
+REP_COLORS = {"deepLOB": "#257de0", "deepOF": "#f47230", "deepVOL": "#00b894"}
+INK, INK2, GRID = "#191919", "#666666", "#e7e7e7"
+
+
+def predictability_horizons(mcs: pd.DataFrame, level: int = 99) -> pd.DataFrame:
+    """Per stock: largest h with the benchmark outside the `level`% MCS, and the count of such h."""
+    b = mcs[mcs["model"] == BENCH]
+    out_col = f"in_mcs_{level}"
+    rows = []
+    for stock, g in b.groupby("stock"):
+        excl = g.loc[~g[out_col].astype(bool), "horizon"]
+        rows.append({"stock": stock, "predictability_horizon": int(excl.max()) if len(excl) else 0,
+                     "n_horizons_predictable": int(len(excl)), "n_horizons_tested": int(len(g))})
+    return pd.DataFrame(rows)
+
+
+def stock_characteristics(stats: pd.DataFrame, stocks: list[dict] | None = None) -> pd.DataFrame:
+    cols = [c for c in ["updates_per_price_change", "relative_tick", "spread_mean_ticks",
+                        "share_time_spread_1tick", "n_events", "mean_mid"] if c in stats]
+    ch = stats.groupby("symbol")[cols].mean().reset_index().rename(columns={"symbol": "stock"})
+    if stocks:
+        dec = pd.DataFrame([{"stock": s["symbol"], "decile": s.get("decile")} for s in stocks
+                            if isinstance(s, dict)])
+        if len(dec):
+            ch = ch.merge(dec, on="stock", how="left")
+    return ch
+
+
+def summary_by_stock(metrics: pd.DataFrame, mcs: pd.DataFrame, chars: pd.DataFrame | None,
+                     horizons_show=(10, 100)) -> pd.DataFrame:
+    s = predictability_horizons(mcs)
+    m = metrics[metrics["model"] != BENCH]
+    for h in horizons_show:
+        piv = m[m["horizon"] == h].pivot(index="stock", columns="model", values="ce_improvement_pct")
+        piv.columns = [f"dCE%_{c}_h{h}" for c in piv.columns]
+        s = s.merge(piv.reset_index(), on="stock", how="left")
+    if chars is not None and len(chars):
+        s = chars.merge(s, on="stock", how="right")
+    if "decile" in s:
+        s = s.sort_values(["decile", "stock"])
+    return s.reset_index(drop=True)
+
+
+def summary_by_horizon(metrics: pd.DataFrame, mcs: pd.DataFrame) -> pd.DataFrame:
+    """Per horizon: median CE improvement per rep, share of stocks where each model is in the
+    99% MCS, and the number of stocks with the benchmark excluded."""
+    m = metrics[metrics["model"] != BENCH]
+    out = m.pivot_table(index="horizon", columns="model", values="ce_improvement_pct",
+                        aggfunc="median")
+    out.columns = [f"median_dCE%_{c}" for c in out.columns]
+    share = mcs.pivot_table(index="horizon", columns="model", values="in_mcs_99", aggfunc="mean")
+    share.columns = [f"share_in_MCS99_{c}" for c in share.columns]
+    out = out.join(share)
+    b = mcs[mcs["model"] == BENCH].groupby("horizon")["in_mcs_99"]
+    out["n_stocks_predictable"] = b.apply(lambda v: int((~v.astype(bool)).sum()))
+    out["n_stocks"] = b.size()
+    return out.reset_index()
+
+
+def write_table(df: pd.DataFrame, path_stem: Path, caption: str, float_fmt="%.3f") -> list[Path]:
+    path_stem.parent.mkdir(parents=True, exist_ok=True)
+    csv, tex = path_stem.with_suffix(".csv"), path_stem.with_suffix(".tex")
+    df.to_csv(csv, index=False)
+    body = df.to_latex(index=False, float_format=lambda x: float_fmt % x, na_rep="--",
+                       escape=True)
+    tex.write_text(f"% {caption}\n{body}", encoding="utf-8")
+    return [csv, tex]
+
+
+def spearman(x, y) -> tuple[float, float, int]:
+    from scipy.stats import spearmanr
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 3:
+        return np.nan, np.nan, int(ok.sum())
+    r = spearmanr(x[ok], y[ok])
+    return float(r.statistic), float(r.pvalue), int(ok.sum())
+
+
+# ---------------------------------------------------------------- figures
+def _style(ax):
+    ax.spines[["top", "right"]].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(INK2)
+        ax.spines[s].set_linewidth(0.8)
+    ax.tick_params(colors=INK2, labelcolor=INK, labelsize=9, width=0.8)
+    ax.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+
+
+def _plt():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
+
+
+def fig_ce_improvement(metrics: pd.DataFrame, out: Path) -> Path:
+    plt = _plt()
+    m = metrics[metrics["model"] != BENCH]
+    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
+    _style(ax)
+    H = sorted(m["horizon"].unique())
+    reps = [r for r in REP_ORDER if r in set(m["model"])]
+    for r in reps:
+        g = m[m["model"] == r].groupby("horizon")["ce_improvement_pct"]
+        q = g.quantile([0.25, 0.5, 0.75]).unstack().reindex(H)
+        c = REP_COLORS[r]
+        ax.fill_between(H, q[0.25], q[0.75], color=c, alpha=0.12, linewidth=0)
+        ax.plot(H, q[0.5], color=c, linewidth=2, marker="o", markersize=4.5,
+                markeredgecolor="white", markeredgewidth=1, label=r)
+    ax.axhline(0, color=INK2, linewidth=1)
+    ax.set_xscale("log")
+    ax.set_xticks(H, [str(h) for h in H])
+    ax.minorticks_off()
+    ax.set_xlabel("Horizon h (order-book events)", color=INK, fontsize=10)
+    ax.set_ylabel("Test CE improvement over benchmark (%)", color=INK, fontsize=10)
+    ax.set_title("Cross-entropy improvement vs horizon (median, IQR across stocks)",
+                 color=INK, fontsize=11, loc="left")
+    ax.legend(frameon=False, fontsize=9, loc="upper right")
+    fig.tight_layout()
+    return _save(fig, out)
+
+
+def fig_horizon_per_stock(summary: pd.DataFrame, horizons, out: Path) -> Path:
+    plt = _plt()
+    s = summary.copy()
+    fig, ax = plt.subplots(figsize=(6.4, 3.8), dpi=200)
+    _style(ax)
+    ax.grid(axis="x", visible=False)
+    labels = [f"{st}\n(d{int(d)})" if "decile" in s and pd.notna(d) else st
+              for st, d in zip(s["stock"], s["decile"] if "decile" in s else [None] * len(s))]
+    # categorical y = index of the horizon grid (0 = none) so the log-spaced grid reads evenly
+    grid = [0] + list(horizons)
+    pos = [grid.index(h) if h in grid else 0 for h in s["predictability_horizon"]]
+    ax.bar(range(len(s)), pos, width=0.6, color="#257de0", edgecolor="white", linewidth=2)
+    for i, (p, h) in enumerate(zip(pos, s["predictability_horizon"])):
+        ax.text(i, p + 0.1, str(int(h)) if h else "none", ha="center", va="bottom",
+                fontsize=8, color=INK)
+    ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
+    ax.set_ylim(0, len(grid) - 0.3)
+    ax.set_xticks(range(len(s)), labels, fontsize=8)
+    ax.set_ylabel("Predictability horizon h", color=INK, fontsize=10)
+    ax.set_title("Largest h with the benchmark excluded from the 99% MCS",
+                 color=INK, fontsize=11, loc="left")
+    fig.tight_layout()
+    return _save(fig, out)
+
+
+def fig_horizon_vs_ratio(summary: pd.DataFrame, horizons, out: Path) -> tuple[Path, tuple]:
+    plt = _plt()
+    s = summary.dropna(subset=["updates_per_price_change"])
+    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
+    _style(ax)
+    grid = [0] + list(horizons)
+    y = np.array([grid.index(h) if h in grid else 0 for h in s["predictability_horizon"]])
+    ax.scatter(s["updates_per_price_change"], y, s=48, color="#257de0", edgecolor="white",
+               linewidth=2, zorder=3)
+    for xi, yi, st in zip(s["updates_per_price_change"], y, s["stock"]):
+        ax.annotate(st, (xi, yi), xytext=(5, 4), textcoords="offset points", fontsize=8, color=INK)
+    rho = spearman(s["updates_per_price_change"], s["predictability_horizon"])
+    ax.set_xscale("log")
+    from matplotlib.ticker import LogLocator, ScalarFormatter
+    ax.xaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+    ax.xaxis.set_major_formatter(ScalarFormatter())
+    ax.xaxis.set_minor_formatter(plt.NullFormatter())
+    ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
+    ax.text(0.02, 0.97, f"Spearman ρ = {rho[0]:.2f}  (p = {rho[1]:.3f}, n = {rho[2]})",
+            transform=ax.transAxes, va="top", fontsize=9, color=INK)
+    ax.set_xlabel("Order-book updates per mid-price change (mean over days)", color=INK,
+                  fontsize=10)
+    ax.set_ylabel("Predictability horizon h", color=INK, fontsize=10)
+    ax.set_title("Predictability horizon vs updates per mid-price change",
+                 color=INK, fontsize=11, loc="left")
+    fig.tight_layout()
+    return _save(fig, out), rho
+
+
+def _save(fig, out: Path) -> Path:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, facecolor="white")
+    _plt().close(fig)
+    return out

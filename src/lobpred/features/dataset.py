@@ -24,7 +24,7 @@ import torch
 from ..build import session_window
 from .inputs import (book_arrays, lob_features, mid_price, of_features, preprocess_book,
                      vol_features)
-from .labels import class_frequencies, class_weights, classify, gamma_from_returns, smoothed_returns
+from .labels import class_counts, class_frequencies, class_weights, classify, gamma_from_returns, smoothed_returns
 from .normalize import apply_zscore, fit_zscore
 
 REPS = ("deepLOB", "deepOF", "deepVOL")
@@ -49,7 +49,8 @@ class StockData:
     days: dict[str, list[str]]
     gamma: np.ndarray                   # (H,)
     class_weights: np.ndarray           # (H, 3) from training samples
-    class_freq: dict[str, np.ndarray]   # split -> (H, 3)
+    class_freq: dict[str, np.ndarray]   # split -> (H, 3), over the (downsampled) split windows
+    class_count: dict[str, np.ndarray] | None = None   # split -> (H, 3) counts over ALL labelled events
     norm: dict = field(default_factory=dict)
     rows_per_day: dict = field(default_factory=dict)
     dropped_days: list = field(default_factory=list)
@@ -121,9 +122,11 @@ def build_stock_data(cfg: dict, stock: str, rep: str, books_dir: Path, meta_dir:
 
     xs, ys, splits_raw, rows_per_day = [], [], {s: [] for s in SPLITS}, {}
     offset = 0
+    counts = {s: np.zeros((len(H), 3), np.int64) for s in SPLITS}
     for s, d, f, r, ts in per_day:
         n = f.shape[0]
         y = classify(r, gamma)
+        counts[s] += class_counts(y)    # every labelled event of the day (benchmark, App. A.4.2)
         local = np.arange(T, n)
         local = local[y[local, 0] >= 0][:: ds[s]]
         splits_raw[s].append((local + offset, np.full(local.size, d), local, ts[local]))
@@ -147,5 +150,5 @@ def build_stock_data(cfg: dict, stock: str, rep: str, books_dir: Path, meta_dir:
     freq = {s: class_frequencies(y_all[splits[s].ends.cpu()].numpy()) if len(splits[s].day)
             else np.full((len(H), 3), np.nan) for s in SPLITS}
     return StockData(stock=stock, rep=rep, x=x, y=y_all.to(device), splits=splits, days=days,
-                     gamma=gamma, class_weights=class_weights(ytr), class_freq=freq,
+                     gamma=gamma, class_weights=class_weights(ytr), class_freq=freq, class_count=counts,
                      norm=norm, rows_per_day=rows_per_day, dropped_days=dropped)

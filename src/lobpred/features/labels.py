@@ -55,6 +55,15 @@ def classify(r: np.ndarray, gamma: np.ndarray) -> np.ndarray:
     return y
 
 
+def class_counts(y: np.ndarray, n_classes: int = 3) -> np.ndarray:
+    """(H, 3) class counts per horizon, ignoring -1."""
+    out = np.zeros((y.shape[1], n_classes), np.int64)
+    for j in range(y.shape[1]):
+        v = y[:, j][y[:, j] >= 0]
+        out[j] = np.bincount(v, minlength=n_classes)[:n_classes]
+    return out
+
+
 def class_frequencies(y: np.ndarray, n_classes: int = 3) -> np.ndarray:
     """(H, 3) empirical class frequencies per horizon, ignoring -1."""
     out = np.zeros((y.shape[1], n_classes))

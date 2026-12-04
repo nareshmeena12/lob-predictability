@@ -15,7 +15,8 @@
 * After training: the best model predicts every test-day event ->
   `preds_test.npz`: probs float16 (n, H, 3), labels int8 (n, H), day_idx into days,
   row (event index within the preprocessed test day), ts_ns, train/val class frequencies
-  (for the M7 benchmark).
+  of the training windows and class counts over all labelled train/val events (the M7
+  benchmark = train+val label distribution, paper App. A.4.2).
 """
 
 from __future__ import annotations
@@ -238,7 +239,8 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
     np.savez(tmp, probs=pt.numpy().astype(np.float16), labels=yt.numpy().astype(np.int8),
              days=days, day_idx=day_idx.astype(np.int8), row=te.row.astype(np.int32),
              ts_ns=te.ts_ns.astype(np.int64), horizons=np.array(cfg["labels"]["horizons"]),
-             class_freq_train=data.class_freq["train"], class_freq_val=data.class_freq["val"])
+             class_freq_train=data.class_freq["train"], class_freq_val=data.class_freq["val"],
+             class_count_train=data.class_count["train"], class_count_val=data.class_count["val"])
     os.replace(tmp, pred_path)
     ce = ce_per_horizon(pt, yt) if yt.numel() else np.full(len(cfg["labels"]["horizons"]), np.nan)
     sps = [h["samples_per_s"] for h in history]
