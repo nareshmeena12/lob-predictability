@@ -29,30 +29,42 @@ Each milestone ends with a check that must pass before the next one starts.
 | M8 | Analysis: predictability horizon per stock, 3 figures, results table (CSV + LaTeX) | same job as M6 | saved in `results/` and copied to `$HOME/lob-results/<plan>` |
 | M9 | Report | — | draft with replication table vs. paper and the stock-characteristics analysis |
 
-## GPU budget (Phase 1, Perlmutter, full plan)
+## GPU budget (Perlmutter, full plan with Phase 2)
 
 | Item | Node-hours (1 node = 4 × A100) |
 |---|---|
 | Build: 1 full node (`regular`, ≤ 2 h; CPU-bound): census, selection, pass 1 (6 day processes in parallel), books (pool over 120 stock-days) | ~1 |
-| 60 training runs + test inference (3 per GPU, largest first) + evaluation + analysis (`train.sbatch`, ≤ 5 h) | ~2–4 |
-| Smoke tests / reruns buffer (debug or interactive QOS) | ~1 |
-| **Total** | **~4–6** |
+| Preflight (`debug`, 1 GPU, ≤ 20 min; node-exclusive) | ~0.3 |
+| 60 per-stock runs + test inference (3 per GPU, largest first) | ~2–4 |
+| Pooled model (15 stocks, GPUs 0–2) + 5 fine-tunes, in parallel with Chronos-2 (20 stocks × 2 variants × 2,000 origins, GPU 3) | ~0.5–1 |
+| Optional 2019 check: build 2 days + inference (`RUN_2019=1`) | ~0.5 |
+| Evaluation + analysis | ~0.2 |
+| Reruns / debugging buffer | ~1 |
+| **Total** | **~5–8** |
+
+`train.sbatch` covers the per-stock, pooled, TSFM, 2019, evaluation and analysis stages in one 6 h job. Resubmitting resumes it.
 
 Assumptions: 0.1–3 M book events per stock-day (decile 10 to decile 1). Training samples =
 train-day events / 10 over 4 days (3.5 sessions) ≈ 0.35× the events of one day per epoch,
-≤ 30 epochs. Measured CPU throughput in M5: 90–320 samples/s per process (GPU not yet
-measured); `done.json` of every run records samples/s; update this table after M6.
-Mini plan: ≤ 0.75 node-h build (or 0 if the full books exist) + ≤ 2 node-h training.
+≤ 30 epochs. Measured CPU throughput in M5: 90–320 samples/s per process; Chronos-2 on CPU:
+~0.6 s per 1,000-step forecast (GPU not yet measured). The preflight prints GPU samples/s and
+peak memory: update this table after it runs.
+Mini plan: ≤ 0.75 node-h build (or 0 if the full books exist) + ≤ 2 node-h training; Phase 2 off.
 
 ## Timeline
 
-- 1–2 h: Perlmutter setup, downloads (DTN, 6 days in parallel), M2–M3 build job
-- 2–5 h: M6 training job (M7–M8 run at its end; resubmit to resume if it times out)
+- 1–2 h: Perlmutter setup, model prefetch, downloads (DTN, 6 days in parallel), M2–M3 build job
+- 20 min: preflight
+- 3–6 h: `train.sbatch` (per-stock → pooled ‖ TSFM → optional 2019 → M7–M8); resubmit to resume if it times out
 - rest: inspect results, M9 report
 
-## Phase 2 (only after M9)
+## Phase 2 (implemented, switchable; off in `mini.yaml`)
 
-- Pooled model across stocks; transfer to held-out stocks with/without fine-tuning
-- Chronos-2 and Fluxion-Tide zero-shot baselines (quantiles → class probabilities), with/without book covariates
-- 2019 ITCH days as out-of-period test
-- 30+ stocks
+| Extension | Config | Stage | Output |
+|---|---|---|---|
+| Pooled cross-stock model (deepOF), 15 train / 5 held-out stocks; zero-shot and ≤ 5-epoch fine-tuning; included in the MCS ('all' set) | `pooled.*` | `scripts/train_pooled.py` (`RUN_POOLED`) | `runs/pooled`, `runs/finetune`, fig4 |
+| Chronos-2 zero-shot (mid; mid + covariates), Fluxion-Tide plug-in | `tsfm.*` | `scripts/run_tsfm.py` (`RUN_TSFM`) | `runs/tsfm`, `tsfm_metrics/mcs`, `summary_tsfm`, fig5 |
+| 2019-12-30 / 2020-01-30 out-of-period inference | `oop.*` | `scripts/run_oop.py` (`RUN_2019`) | `runs/oop`, `oop_metrics`, `summary_oop` |
+| Preflight of all stages on one stock | — | `slurm/preflight.sbatch` | `results/<plan>/preflight/preflight.json` |
+
+Not done: 30+ stocks.

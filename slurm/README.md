@@ -1,31 +1,36 @@
 # Perlmutter (NERSC) workflow
 
 The account `m4392_g` has **GPU hours only**, so every job runs on GPU nodes (`-C gpu`), including the CPU-bound data build.
-Compute nodes have **no internet**: clone, `pip install` and downloads happen on login or DTN nodes.
+Compute nodes have **no internet**: clone, `pip install`, model downloads and ITCH downloads happen on login or DTN nodes.
 Colab/Hugging Face remain supported (`docs/COLAB.md`) but are not needed here.
 
 Two plans (`docs/PLAN.md`):
 
-| Plan | Config | Runs |
-|---|---|---|
-| **full** (default) | `configs/full.yaml` | 20 stocks × 6 days, 60 runs |
-| **mini** (fallback) | `configs/mini.yaml` | 10 stocks × 3 days, 30 runs |
+| Plan | Config | Runs | Phase 2 stages |
+|---|---|---|---|
+| **full** (default) | `configs/full.yaml` | 20 stocks × 6 days, 60 per-stock runs | pooled + TSFM on; 2019 check via `RUN_2019=1` |
+| **mini** (fallback) | `configs/mini.yaml` | 10 stocks × 3 days, 30 runs | all off |
 
 Every script takes `CONFIG=...`. Books are shared between the plans; results are kept apart per plan.
 
 | What | Where |
 |---|---|
 | repo + data + results | `$PSCRATCH/lob-predictability` (runtime `perlmutter`) |
-| venv | `$PSCRATCH/venvs/lob` (on top of `module load pytorch`) |
+| venv | `$PSCRATCH/venvs/lob` (on top of `module load pytorch`, with the `[tsfm]` extra) |
+| model cache | `$PSCRATCH/hf-cache` (`HF_HOME`; jobs run with `HF_HUB_OFFLINE=1`) |
 | stock lists | `configs/stocks_full.yaml`, `configs/stocks_mini.yaml` (written by the build job; commit them) |
 | books / meta | `data/books/<SYM>/<day>.parquet`, `data/meta/{validation,build_log,stock_day_stats}.parquet` |
-| Slurm logs | `logs/{build,train}_<jobid>.out`, `logs/train_interactive_*.out`, `logs/download_<day>.log` |
-| per-run training log | `results/<plan>/runs/train/<STOCK>__<rep>/stdout.log` (+ `run.json`, `done.json`) |
+| Slurm logs | `logs/{build,preflight,train}_<jobid>.out`, `logs/tsfm_<jobid>.log`, `logs/download_<day>.log` |
+| runs | `results/<plan>/runs/{train,pooled,finetune,tsfm,oop}/<STOCK>__<model>/` (`stdout.log`, `done.json`, `preds_test.npz`) |
+| preflight | `results/<plan>/preflight/` (`preflight.json` + its own runs/tables/figures) |
 | tables / figures | `results/<plan>/{tables,figures}/`, copied to `$HOME/lob-results/<plan>/` |
 
 `$PSCRATCH` is purged after 8 weeks without access and is not backed up. Only `$HOME/lob-results` is kept.
 
 ## Command order (full plan)
+
+setup → prefetch models → download → build → preflight → train (per-stock) → pooled → TSFM → evaluate → analyse.
+The last five steps run in one job (`train.sbatch`).
 
 ```bash
 # 1. login node: clone + environment (once)
@@ -33,40 +38,51 @@ ssh perlmutter.nersc.gov
 cd $PSCRATCH && git clone https://github.com/nareshmeena12/lob-predictability.git
 cd lob-predictability && bash slurm/setup_env.sh
 
-# 2. data-transfer node: download the 6 ITCH days in parallel (~60 GB), inside tmux
+# 2. login node: foundation models into the scratch HF cache (+ offline load test)
+bash slurm/prefetch_models.sh
+
+# 3. data-transfer node: the 6 ITCH days in parallel, inside tmux (rerun to resume)
 ssh dtn01.nersc.gov
 tmux new -s dl
-cd $PSCRATCH/lob-predictability && bash slurm/download.sh     # rerun if interrupted (resumes)
+cd $PSCRATCH/lob-predictability && bash slurm/download.sh
+#   with the optional 2019 check: DOWNLOAD_2019=1 bash slurm/download.sh   (+2 days)
 
-# 3. login node: census -> select 20 stocks -> books for 20 x 6 stock-days (1 node, <= 2 h)
+# 4. login node: census -> 20 stocks -> 120 stock-day books (1 node, <= 2 h)
 cd $PSCRATCH/lob-predictability && sbatch slurm/build.sbatch
 
-# 4. optional 30-min GPU smoke run (1 epoch, 2 stocks, separate results folder)
-salloc -A m4392_g -C gpu -q interactive -N 1 --gpus-per-node=4 -c 128 -t 00:30:00
-source slurm/env.sh
-python -m lobpred.train.launch --runtime perlmutter --gpus auto --jobs-per-gpu 3 \
-    --stocks <SYM1> <SYM2> --set paths.runs=results/smoke/runs --extra --max-epochs 1
-exit
+# 5. preflight: every stage once on the smallest stock (debug QOS, 1 GPU, 20 min)
+sbatch slurm/preflight.sbatch
+#    read the PASS/FAIL table at the end of logs/preflight_<jobid>.out before going on
 
-# 5. 60 runs on 4 A100s (3 per GPU, largest first) -> evaluate -> analyse -> export (<= 5 h)
-sbatch slurm/train.sbatch            # on timeout, resubmit: done runs skipped, others resume
-#    if the regular queue is slow, use an interactive allocation instead (4 h max, rerun to resume):
+# 6. per-stock training -> pooled + TSFM -> (2019) -> evaluate -> analyse -> export (<= 6 h)
+sbatch slurm/train.sbatch                     # add --export=ALL,RUN_2019=1 for the 2019 check
+#    on timeout, resubmit the same command: finished work is skipped, the rest resumes
+#    if the regular queue is slow, use an interactive allocation (4 h max per salloc, rerun to resume):
 #    salloc -A m4392_g -C gpu -q interactive -N 1 --gpus-per-node=4 -c 128 -t 04:00:00
 #    bash slurm/train_interactive.sh
 ```
 
-**Mini plan** (fallback). It needs only 3 of the 6 days, and its 10 stocks are a subset of the full 20:
+Stage switches for `train.sbatch` and `train_interactive.sh` (pass them with `--export=ALL,...` or as environment variables):
+
+| Variable | Default | Stage |
+|---|---|---|
+| `RUN_TRAIN` | 1 | 60 per-stock runs on all GPUs, 3 per GPU, largest first |
+| `RUN_POOLED` | 1 | pooled model on 15 stocks → in-sample and zero-shot predictions → fine-tune 5 held-out stocks (needs `pooled.enabled`) |
+| `RUN_TSFM` | 1 | Chronos-2 mid-only and with covariates, 2,000 origins per stock, on the last GPU in parallel with pooled (needs `tsfm.enabled`) |
+| `RUN_2019` | 0 | 1 = build the 2019-12-30 / 2020-01-30 books for the 20 symbols, then run per-stock inference |
+| `JOBS_PER_GPU`, `TRAIN_EXTRA`, `CONFIG` | 3, –, full | as before |
+
+**Mini plan** (fallback). Phase 2 stages are off in `mini.yaml`, so they skip themselves:
 ```bash
-CONFIG=configs/mini.yaml bash slurm/download.sh                  # skip if the full download ran
-sbatch --export=ALL,CONFIG=configs/mini.yaml slurm/build.sbatch  # near-instant if the full books exist
+sbatch --export=ALL,CONFIG=configs/mini.yaml slurm/build.sbatch   # near-instant if the full books exist
 sbatch --export=ALL,CONFIG=configs/mini.yaml slurm/train.sbatch
 ```
 
 Notes:
 - `build.sbatch` keeps an existing non-empty stock list. To redo the selection, empty the list (`stocks: []`) and resubmit.
-- The build prints the peak RSS of every pass-1 (day) and pass-2 (stock-day) process, plus a summary line. All values are kept in `data/meta/build_log.parquet` and in the build's `run.json`.
-- `JOBS_PER_GPU=2 sbatch slurm/train.sbatch` changes the number of runs per GPU. `TRAIN_EXTRA="--max-epochs 1"` passes flags through to every `scripts/train.py` call.
-- Evaluation alone, after training: inside any allocation, `source slurm/env.sh && python scripts/evaluate.py --runtime perlmutter && python scripts/analyse.py --runtime perlmutter`.
+- The pooled split is fixed by rule: the 2nd stock of deciles 2/4/6/8/10 is held out. To pin explicit lists instead, set `pooled.train_stocks` / `pooled.holdout_stocks` in `configs/full.yaml` before training.
+- Fluxion-Tide runs only if `tsfm.fluxion_tide.checkpoint` and `factory` are set (contract: `lobpred/tsfm/base.py`). Copy the checkpoint to scratch from a login node.
+- Evaluation alone, after the runs: inside any allocation, `source slurm/env.sh && python scripts/evaluate.py --runtime perlmutter && python scripts/analyse.py --runtime perlmutter`.
 
 ## Monitoring
 
@@ -75,7 +91,8 @@ sqs                                   # your queued/running jobs
 squeue --me --start                   # estimated start times
 sacct -j <jobid> --format=JobID,State,Elapsed,MaxRSS,ExitCode
 scancel <jobid>
-tail -f logs/train_<jobid>.out        # launcher progress ([start]/[done]/FAILED lines)
+tail -f logs/train_<jobid>.out        # stage banners (=== ...) and launcher [start]/[done]/FAILED lines
+tail -f logs/tsfm_<jobid>.log         # foundation-model stage
 tail -f results/full/runs/train/<STOCK>__deepLOB/stdout.log
 ssh <nid> nvidia-smi                  # node name from sqs; GPU use of a running job
 ```
