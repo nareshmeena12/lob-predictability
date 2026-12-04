@@ -1,0 +1,25 @@
+# FULL plan (default): 20 stocks (2 per activity decile) x 6 days, 60 runs.
+# 4 train days incl. the half day 2025-11-28 (session 09:40-12:50), 1 val, 1 test.
+extends: default.yaml
+plan: full
+
+paths:                          # results per plan; data (books, meta) are shared
+  runs: results/full/runs
+  tables: results/full/tables
+  figures: results/full/figures
+
+data:
+  days:
+    train: ["2025-11-28", "2025-12-08", "2025-12-09", "2025-12-10"]
+    val:   ["2025-12-11"]
+    test:  ["2025-12-12"]
+  stocks_file: configs/stocks_full.yaml
+  n_stocks: 20
+
+selection:
+  per_decile: 2                 # low- and high-price stock in every decile
+
+train:
+  train_downsample: 10          # paper: 10
+  max_epochs: 30                # paper: 50 (DEVIATIONS #4)
+  patience: 5                   # paper: 10

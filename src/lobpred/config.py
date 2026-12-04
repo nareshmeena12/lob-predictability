@@ -1,4 +1,8 @@
-"""Config loading: YAML defaults + runtime profile (local|box|colab) + CLI overrides.
+"""Config loading: YAML (with `extends:` inheritance) + runtime profile + CLI overrides.
+
+Experiment files (`configs/full.yaml`, the default, and `configs/mini.yaml`) start with
+`extends: default.yaml` and override only what differs. Dicts merge recursively; lists
+and scalars replace.
 
 Paths in `paths:` are resolved to absolute `pathlib.Path`s so callers never
 depend on the current working directory: data paths (raw, books, meta) go under
@@ -19,7 +23,7 @@ import yaml
 RUNTIMES = ("local", "box", "colab", "perlmutter")
 DATA_KEYS = {"raw", "msgs", "books", "meta", "pilot"}
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CONFIG = REPO_ROOT / "configs" / "default.yaml"
+DEFAULT_CONFIG = REPO_ROOT / "configs" / "full.yaml"
 
 
 def _set_dotted(cfg: dict, key: str, value: Any) -> None:
@@ -28,6 +32,26 @@ def _set_dotted(cfg: dict, key: str, value: Any) -> None:
     for p in parents:
         node = node.setdefault(p, {})
     node[last] = value
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def read_yaml_tree(path: str | Path, _seen: tuple = ()) -> dict[str, Any]:
+    """Read a config file, resolving `extends:` (relative to the file) recursively."""
+    path = Path(path).resolve()
+    if path in _seen:
+        raise ValueError(f"config inheritance cycle: {[str(p) for p in _seen + (path,)]}")
+    with open(path, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    parent = cfg.pop("extends", None)
+    if parent:
+        cfg = _merge(read_yaml_tree(path.parent / parent, _seen + (path,)), cfg)
+    return cfg
 
 
 def _expand(value: str) -> str:
@@ -61,9 +85,8 @@ def load_config(
     """
     if runtime not in RUNTIMES:
         raise ValueError(f"runtime must be one of {RUNTIMES}, got {runtime!r}")
-    with open(path, encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
-    cfg = copy.deepcopy(cfg)
+    cfg = read_yaml_tree(path)
+    cfg["config_file"] = str(Path(path).resolve())
     for k, v in (overrides or {}).items():
         _set_dotted(cfg, k, v)
 

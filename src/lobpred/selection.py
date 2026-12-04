@@ -73,7 +73,7 @@ def select_stocks(census: pl.DataFrame, sel: dict, min_price: float,
 
 
 def read_stock_list(path) -> list[str]:
-    """Symbols of configs/stocks.yaml, in file order."""
+    """Symbols of a stock-list YAML (data.stocks_file), in file order."""
     import yaml
     from pathlib import Path
 

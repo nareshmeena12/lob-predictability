@@ -15,7 +15,7 @@ def test_perlmutter_paths(monkeypatch):
     cfg = load_config(runtime="perlmutter")
     assert PurePosixPath(cfg["paths"]["books"].as_posix()) == \
         PurePosixPath("/pscratch/sd/n/nm/lob-predictability/data/books")
-    assert cfg["paths"]["runs"].as_posix() == "/pscratch/sd/n/nm/lob-predictability/results/runs"
+    assert cfg["paths"]["runs"].as_posix() == "/pscratch/sd/n/nm/lob-predictability/results/full/runs"
     assert cfg["runtime"]["export_root"].as_posix() == "/global/homes/n/nm/lob-results"
 
 

@@ -3,7 +3,7 @@
 * Predictability horizon of a stock = largest h at which the benchmark is **excluded**
   from the 99% MCS (0 if it is never excluded).
 * Characteristics: per-stock means over the built days of `stock_day_stats.parquet`
-  (updates per mid-price change, relative tick, spread), decile from configs/stocks.yaml.
+  (updates per mid-price change, relative tick, spread), decile from the plan's stock list (data.stocks_file).
 * Figures (static PNG, light theme, colour = representation in a fixed order):
   1. CE improvement over the benchmark vs horizon: median across stocks with IQR band.
   2. Predictability horizon per stock (stocks in decile order).

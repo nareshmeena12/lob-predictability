@@ -33,7 +33,7 @@ Read `docs/SPEC.md` (what to build) and `docs/PLAN.md` (order and budget) before
 - **Stream** the `.gz` files (`gzip`/`pigz -dc` pipe or chunked `zlib`); never write the decompressed day to disk.
 - Parallelise over **files** (one process per day) and over **stock-days** (process pool), never inside one ITCH stream.
 - **GPU training is DataLoader-free:** load each stock's arrays to the GPU once, build 100-event windows by index arithmetic (`unfold` / gather), shuffle index tensors. Mixed precision per the Colab rules.
-- Config-driven (`configs/default.yaml`); CLI flags override config. No hard-coded paths.
+- Config-driven: `configs/full.yaml` (default) or `configs/mini.yaml` (fallback), both extending `configs/default.yaml`; `--config` selects one, CLI flags override. No hard-coded paths.
 - Scripts are idempotent and resumable: skip outputs that already exist unless `--force`.
 - Seed everything; log config, git hash, wall time and samples/s for every run to `results/runs/<run_id>/`.
 - Integer prices internally (ITCH price × 10 000, int64). Convert to float only when building model inputs.
@@ -47,7 +47,7 @@ Read `docs/SPEC.md` (what to build) and `docs/PLAN.md` (order and budget) before
 ## Environment
 
 - Python 3.11+ (match Colab's version), numba, numpy, polars, pyarrow, scipy, arch, huggingface_hub, pyyaml, matplotlib, pytest. PyTorch: Colab's preinstalled build; locally any recent CPU build is enough for tests.
-- Runtime-specific paths come from the `runtime` profiles in `configs/default.yaml` (`--runtime local|colab|box`).
+- Runtime-specific paths come from the `runtime` profiles in `configs/default.yaml` (`--runtime local|colab|box|perlmutter`).
 - Hugging Face dataset repo is **private**: `nareshmeena12/lob-predictability-data`. Nasdaq sells historical ITCH; never make the processed data public.
 
 ## Style

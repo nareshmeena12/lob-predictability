@@ -120,7 +120,7 @@ def test_end_to_end(tmp_path):
     for f in ["fig1_ce_improvement_vs_horizon.png", "fig2_predictability_horizon.png",
               "fig3_horizon_vs_update_ratio.png"]:
         assert (tmp_path / "figures" / f).stat().st_size > 10_000
-        assert (tmp_path / "export" / "figures" / f).exists()
+        assert (tmp_path / "export" / "full" / "figures" / f).exists()
     bh = pd.read_csv(t / "summary_by_horizon.csv")
     assert bh.set_index("horizon").loc[10, "n_stocks_predictable"] == 2
     assert "\\begin{tabular}" in (t / "summary_by_stock.tex").read_text(encoding="utf-8")

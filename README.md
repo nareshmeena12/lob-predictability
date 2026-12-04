@@ -44,7 +44,7 @@ GPU budget for Phase 1: **~5 GPU-hours** on a Colab A100. Training and evaluatio
 ## Layout
 
 ```
-configs/        experiment config (default.yaml)
+configs/        default.yaml (shared base), full.yaml (default plan), mini.yaml (fallback), stock lists
 notebooks/      thin Colab notebooks that call scripts/ (created in M5)
 docs/           SPEC.md (technical spec), PLAN.md (milestones, budget)
 scripts/        entry points (download, build, push, train, evaluate, analyse)

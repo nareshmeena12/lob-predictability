@@ -5,28 +5,17 @@
 #SBATCH -N 1
 #SBATCH --gpus-per-node=4
 #SBATCH -c 128
-#SBATCH -t 02:00:00
+#SBATCH -t 05:00:00
 #SBATCH -J lob-train
 #SBATCH -o logs/train_%j.out
-# All 30 runs on one node (4 x A100), then evaluate + analyse, then copy tables/figures
-# to $HOME/lob-results (scratch is purged). Submit from the repo root:
+# All runs of the plan (full: 20 stocks x 3 reps = 60) on one node (4 x A100 40 GB),
+# largest training set first, 3 runs per GPU; then evaluate + analyse, then copy
+# tables/figures to $HOME/lob-results/<plan>. Submit from the repo root:
 #   sbatch slurm/train.sbatch
-# Resubmit the same command if it times out: finished runs are skipped, unfinished resume.
-# Override per submission, e.g.  JOBS_PER_GPU=2 sbatch slurm/train.sbatch
+#   sbatch --export=ALL,CONFIG=configs/mini.yaml slurm/train.sbatch
+# Resubmit the same command after a timeout: finished runs are skipped, unfinished resume
+# from their last epoch checkpoint.
+# Options (environment): CONFIG, JOBS_PER_GPU (3), TRAIN_EXTRA (flags for scripts/train.py).
 set -uo pipefail
 source slurm/env.sh
-JOBS_PER_GPU="${JOBS_PER_GPU:-3}"
-CPUS=$(( ${SLURM_CPUS_PER_TASK:-128} / 2 ))    # physical cores
-echo "host $(hostname)  gpus ${CUDA_VISIBLE_DEVICES:-?}  jobs/gpu $JOBS_PER_GPU  cores $CPUS  $(date)"
-git rev-parse --short HEAD
-nvidia-smi --query-gpu=index,name,memory.total --format=csv
-
-python -m lobpred.train.launch --runtime perlmutter --gpus auto \
-    --jobs-per-gpu "$JOBS_PER_GPU" --cpus "$CPUS" ${TRAIN_EXTRA:+--extra $TRAIN_EXTRA}
-train_rc=$?
-[ $train_rc -ne 0 ] && echo "some runs failed (rc=$train_rc); evaluating the finished ones"
-
-python scripts/evaluate.py --runtime perlmutter || exit 1
-python scripts/analyse.py --runtime perlmutter || exit 1
-echo "results exported to $HOME/lob-results  $(date)"
-exit $train_rc
+exec bash slurm/run_all.sh

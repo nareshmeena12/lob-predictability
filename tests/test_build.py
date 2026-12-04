@@ -234,3 +234,10 @@ def test_manifest_roundtrip(tmp_path):
     probs = verify_manifest(tmp_path, man)
     assert any("missing books" in p for p in probs) and any("validation" in p for p in probs)
     assert verify_manifest(tmp_path, man, subset=["meta/rows/*"]) == []
+
+
+def test_mini_selection_is_subset_of_full():
+    full = select_stocks(_fake_census(), {**SEL, "per_decile": 2}, 5.0)
+    mini = select_stocks(_fake_census(), {**SEL, "per_decile": 1}, 5.0)
+    assert mini.height == 10 and full.height == 20
+    assert set(mini["symbol"]) <= set(full["symbol"])

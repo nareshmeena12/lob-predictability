@@ -1,6 +1,7 @@
-"""M2 step 2: pick the 20 stocks from the census (SPEC §3) and write configs/stocks.yaml.
+"""M2 step 2: pick data.n_stocks stocks from the census (SPEC §3) and write data.stocks_file
+(configs/stocks_full.yaml or configs/stocks_mini.yaml, depending on --config).
 
-Refuses to overwrite a non-empty stocks.yaml unless --force: the list is frozen
+Refuses to overwrite a non-empty stock list unless --force: the list is frozen
 once training starts.
 
     python scripts/select_stocks.py --runtime box

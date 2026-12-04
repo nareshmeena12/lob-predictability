@@ -19,7 +19,7 @@ os.environ["HF_TOKEN"] = userdata.get("HF_TOKEN")
 %load_ext autoreload
 %autoreload 2                                      # picks up `git pull` changes without restarting
 from lobpred.config import load_config
-cfg = load_config("configs/default.yaml", runtime="colab")
+cfg = load_config("configs/full.yaml", runtime="colab")   # or configs/mini.yaml
 ```
 
 ## Notebooks (created from M5; short, importing from `lobpred`)

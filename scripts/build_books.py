@@ -35,7 +35,7 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_config_args(p)
     p.add_argument("--days", nargs="+", help="default: all configured days (pilot: census day)")
-    p.add_argument("--stocks", nargs="+", help="default: configs/stocks.yaml")
+    p.add_argument("--stocks", nargs="+", help="default: data.stocks_file of the config")
     p.add_argument("--pilot", action="store_true",
                    help="one day, the given --stocks, output under data/pilot, OHLC table + plots")
     p.add_argument("--raw", action="append", default=[], metavar="DAY=PATH",
@@ -143,6 +143,11 @@ def main(argv=None) -> int:
                 "rebuild_msgs_per_s_median": float(log["msgs_per_s"].median()),
                 "peak_rss_mb_max": float(log["peak_rss_mb"].max()),
                 "config": cfg}, cfg["paths"]["runs"] / run_id / "run.json")
+    p1_rss = [r["peak_rss_mb"] for r in p1 if not r.get("skipped") and "peak_rss_mb" in r]
+    built = log.filter(pl.col("symbol").is_in(symbols) & pl.col("day").is_in(days))
+    print(f"peak RSS per process: pass 1 max {max(p1_rss, default=0):,.0f} MB "
+          f"({len(p1_rss)} day processes), books max {built['peak_rss_mb'].max() or 0:,.0f} MB / "
+          f"median {built['peak_rss_mb'].median() or 0:,.0f} MB ({built.height} stock-days)")
     print(f"meta tables in {paths.meta}; run log {cfg['paths']['runs'] / run_id}; "
           f"wall time {time.time() - t0:.1f}s")
     if not args.no_check:

@@ -3,9 +3,9 @@
 evaluate(cfg) : <runs>/train/<STOCK>__<rep>/preds_test.npz
                 -> <tables>/eval/<STOCK>.metrics.parquet, <STOCK>.mcs.parquet (cached per stock)
                 -> <tables>/metrics.{parquet,csv}, <tables>/mcs.{parquet,csv}
-analyse(cfg)  : metrics + mcs + meta/stock_day_stats.parquet + configs/stocks.yaml
+analyse(cfg)  : metrics + mcs + meta/stock_day_stats.parquet + data.stocks_file
                 -> <tables>/summary_by_stock.{csv,tex}, summary_by_horizon.{csv,tex},
-                   <figures>/fig1..3*.png, <tables>/analysis.json; copies to export_root.
+                   <figures>/fig1..3*.png, <tables>/analysis.json; copies to export_root/<plan>.
 """
 
 from __future__ import annotations
@@ -133,8 +133,8 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
     if export and exp:
         for f in out + [tables / "metrics.csv", tables / "mcs.csv", tables / "evaluate.json"]:
             if f.exists():
-                dest = Path(exp) / f.parent.name / f.name
+                dest = Path(exp) / cfg.get("plan", "base") / f.parent.name / f.name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dest)
-        log(f"copied tables and figures to {exp}")
+        log(f"copied tables and figures to {Path(exp) / cfg.get('plan', 'base')}")
     return {"by_stock": by_stock, "by_horizon": by_h, **res}

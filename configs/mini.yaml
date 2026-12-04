@@ -1,0 +1,26 @@
+# MINI plan (fallback): 10 stocks (1 per activity decile) x 3 days, 30 runs.
+# Its stocks are a subset of the full plan's (same census, same price quantiles), so the
+# shared books need no extra build.
+extends: default.yaml
+plan: mini
+
+paths:
+  runs: results/mini/runs
+  tables: results/mini/tables
+  figures: results/mini/figures
+
+data:
+  days:
+    train: ["2025-12-08"]       # DEVIATIONS #1, #9: 1 train / 1 val / 1 test day
+    val:   ["2025-12-09"]
+    test:  ["2025-12-10"]
+  stocks_file: configs/stocks_mini.yaml
+  n_stocks: 10
+
+selection:
+  per_decile: 1
+
+train:
+  train_downsample: 5           # one training day only (DEVIATIONS #12)
+  max_epochs: 15
+  patience: 3

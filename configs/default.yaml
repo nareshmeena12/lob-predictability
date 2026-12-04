@@ -1,4 +1,6 @@
-# Phase 1 configuration. CLI flags override these values.
+# Shared base configuration. Experiments extend it: configs/full.yaml (default) and
+# configs/mini.yaml. CLI flags (--set key=value) override everything.
+plan: base
 runtime:                      # select with --runtime; paths below are relative to `root`
   local: {root: ".", results_root: "."}
   box:   {root: ".", results_root: "."}
@@ -21,14 +23,14 @@ paths:                        # data paths are under data_root (or root), result
 data:
   itch_base_url: "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/"
   days:                     # file names: check the directory listing (S + MMDDYY + -v50 ...)
-    train: ["2025-12-08"]     # mini replication (DEVIATIONS #1, #9): 1 train / 1 val / 1 test day
-    val:   ["2025-12-09"]
-    test:  ["2025-12-10"]
+    train: ["2025-11-28", "2025-12-08", "2025-12-09", "2025-12-10"]   # overridden per plan
+    val:   ["2025-12-11"]
+    test:  ["2025-12-12"]
   session: {start: "09:40", end: "15:50", half_day_end: "12:50"}   # ET; paper App. A.3: 9:30-16:00 minus first/last 10 min
   rth: {start: "09:30", end: "16:00", half_day_end: "13:00"}       # census trades / OHLC
   half_days: ["2025-11-28"]
-  stocks_file: configs/stocks.yaml
-  n_stocks: 10                 # one per activity decile
+  stocks_file: configs/stocks_full.yaml
+  n_stocks: 20
   min_price: 5.0
   levels: 10
 
@@ -37,7 +39,7 @@ selection:                     # scripts/select_stocks.py (SPEC §3)
   market_categories: [Q, G, S] # Nasdaq-listed (Global Select / Global / Capital Market)
   issue_classifications: [C]   # common stock (A = ADR is excluded)
   top_n: 1000                  # rank by regular-hours book messages, keep top N
-  per_decile: 1
+  per_decile: 2
   price_quantiles: [0.25, 0.75]  # decile d uses quantile [(d-1) % 2]: low/high price alternate across deciles
   min_trades: 100              # regular-hours trades on the census day (drops illiquid oddities)
 
@@ -45,7 +47,7 @@ build:
   day_workers: 6               # pass 1: one process per day file
   workers: null                # pass 2 pool size (null = all cores)
   plot_window: ["11:00", "12:00"]   # spot-check plots (SPEC §2.5 check 6)
-  plot_symbols: 3              # first N stocks of stocks.yaml get plots on the first day
+  plot_symbols: 3              # first N stocks of the stock list get plots on the first day
 
 hf:
   repo_id: nareshmeena12/lob-predictability-data
@@ -71,14 +73,14 @@ model:
 
 train:
   seed: 0
-  train_downsample: 5          # paper: 10; one training day only
+  train_downsample: 10
   val_downsample: 10
   batch_size: 256
   lr: 0.01
   betas: [0.9, 0.999]
   eps: 1.0
-  max_epochs: 15               # paper: 50
-  patience: 3                  # paper: 10
+  max_epochs: 30               # paper: 50
+  patience: 5                  # paper: 10
   weighted_ce: true
   amp_dtype: auto             # bf16 on A100/L4, fp16 + GradScaler on T4
   checkpoint_every_epoch: true

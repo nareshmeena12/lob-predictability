@@ -1,7 +1,9 @@
 #!/bin/bash
-# Download the 3 ITCH days in parallel. Run on a DATA TRANSFER node inside tmux:
+# Download all ITCH days of the plan in parallel (full: 6 days, ~60 GB). Run on a DATA
+# TRANSFER node inside tmux:
 #   ssh dtn01.nersc.gov      # then: tmux new -s dl
 #   cd $PSCRATCH/lob-predictability && bash slurm/download.sh
+#   CONFIG=configs/mini.yaml bash slurm/download.sh     # only the 3 mini days
 # Resumable: rerun after a disconnect, finished files are skipped (size check).
 set -uo pipefail
 : "${PSCRATCH:=/pscratch/sd/${USER:0:1}/$USER}"
@@ -17,17 +19,19 @@ if ! "$PY" -c "import yaml" 2>/dev/null; then
   PY=python3
   "$PY" -c "import yaml" 2>/dev/null || { echo "need pyyaml: python3 -m pip install --user pyyaml"; exit 1; }
 fi
-DAYS=$("$PY" - <<'PY'
-import yaml
-d = yaml.safe_load(open("configs/default.yaml", encoding="utf-8"))["data"]["days"]
-print(" ".join(d["train"] + d["val"] + d["test"]))
+CONFIG="${CONFIG:-configs/full.yaml}"
+DAYS=$("$PY" - "$CONFIG" <<'PY'
+import sys
+from lobpred.config import read_yaml_tree
+d = read_yaml_tree(sys.argv[1])["data"]["days"]
+print(" ".join(dict.fromkeys(d["train"] + d["val"] + d["test"])))
 PY
 )
-echo "days: $DAYS"
-"$PY" scripts/download_itch.py --runtime perlmutter --list-only
+echo "config $CONFIG, days: $DAYS"
+"$PY" scripts/download_itch.py --config "$CONFIG" --runtime perlmutter --list-only
 pids=()
 for day in $DAYS; do
-  "$PY" scripts/download_itch.py --runtime perlmutter --days "$day" > "logs/download_$day.log" 2>&1 &
+  "$PY" scripts/download_itch.py --config "$CONFIG" --runtime perlmutter --days "$day" > "logs/download_$day.log" 2>&1 &
   pids+=($!)
   echo "started $day (pid $!) -> logs/download_$day.log"
 done
