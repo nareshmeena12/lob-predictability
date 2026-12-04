@@ -2,7 +2,10 @@
 
 Input: one stock-day of pass-1 messages (side/price already resolved). Each side
 is a dense int64 array of displayed shares per cent tick over the day's price
-range. The book is rebuilt over the whole day; a snapshot is emitted when an
+range, with a two-level occupancy index (non-empty ticks per 64-tick block and
+non-empty blocks per 4096-tick superblock) so finding the next level skips empty
+spans: stub quotes far from the touch (e.g. $25 000 asks) cost ~700 steps, not
+millions. The book is rebuilt over the whole day; a snapshot is emitted when an
 event falls inside the session window and the 40-value top-10 vector
 (prices and sizes, both sides) differs from the previous one. This is our
 "order-book clock" event (docs/SPEC.md §2.2).
@@ -20,58 +23,112 @@ BOOK_TYPES = np.array([ord(c) for c in "AFECXDU"], np.uint8)
 ETYPE = {ord("A"): 1, ord("F"): 1, ord("E"): 2, ord("C"): 2, ord("X"): 3, ord("D"): 4,
          ord("U"): 5}
 CHECK_NAMES = ("neg_level", "subpenny", "exec_not_best", "crossed", "locked", "events",
-               "snapshots")
-NEG, SUBPENNY, EXEC_NOT_BEST, CROSSED, LOCKED, EVENTS, SNAPS = range(7)
+               "snapshots", "subpenny_lt1")
+NEG, SUBPENNY, EXEC_NOT_BEST, CROSSED, LOCKED, EVENTS, SNAPS, SUBPENNY_LT1 = range(8)
+ONE_DOLLAR = 10_000  # Reg NMS 612: sub-penny prices are legal only below $1.00
 TICK = 100          # $0.01 in ITCH price units (x10 000)
 DAY_NS = 24 * 3600 * 10**9
 
 
+B1 = 6               # 64-tick blocks
+B2 = 12              # 4096-tick superblocks (64 blocks)
+M1 = (1 << B1) - 1
+
+
 @njit(cache=True, inline="always")
-def _apply(q, idx, d, isbid, best, nt, cnt, s):
+def _next_up(q, c1, c2, i, nt):
+    """Smallest j >= i with q[j] > 0, else nt. Skips empty 64- and 4096-tick spans."""
+    j = i
+    while j < nt:
+        if q[j] > 0:
+            return j
+        if (j & M1) == 0:
+            b = j >> B1
+            if (b & M1) == 0 and c2[b >> B1] == 0:
+                j += 1 << B2
+                continue
+            if c1[b] == 0:
+                j += 1 << B1
+                continue
+        j += 1
+    return nt
+
+
+@njit(cache=True, inline="always")
+def _next_down(q, c1, c2, i):
+    """Largest j <= i with q[j] > 0, else -1."""
+    j = i
+    while j >= 0:
+        if q[j] > 0:
+            return j
+        if (j & M1) == M1:
+            b = j >> B1
+            if (b & M1) == M1 and c2[b >> B1] == 0:
+                j -= 1 << B2
+                continue
+            if c1[b] == 0:
+                j -= 1 << B1
+                continue
+        j -= 1
+    return -1
+
+
+@njit(cache=True, inline="always")
+def _apply(q, c1, c2, idx, d, isbid, best, nt, cnt, s):
+    was = q[idx] > 0
     q[idx] += d
     if q[idx] < 0:
         cnt[0, NEG] += 1
         cnt[1, NEG] += s
         q[idx] = 0
+    now = q[idx] > 0
+    if now and not was:
+        b = idx >> B1
+        c1[b] += 1
+        if c1[b] == 1:
+            c2[b >> B1] += 1
+    elif was and not now:
+        b = idx >> B1
+        c1[b] -= 1
+        if c1[b] == 0:
+            c2[b >> B1] -= 1
     if isbid:
-        if q[idx] > 0 and idx > best:
+        if now and idx > best:
             best = idx
-        elif q[idx] == 0 and idx == best:
-            while best >= 0 and q[best] == 0:
-                best -= 1
+        elif not now and idx == best:
+            best = _next_down(q, c1, c2, best)
     else:
-        if q[idx] > 0 and idx < best:
+        if now and idx < best:
             best = idx
-        elif q[idx] == 0 and idx == best:
-            while best < nt and q[best] == 0:
-                best += 1
+        elif not now and idx == best:
+            best = _next_up(q, c1, c2, best, nt)
     return best
 
 
 @njit(cache=True)
-def _fill(bq, aq, bb, ba, nt, L, bpx, bsz, apx, asz):
-    j = 0
+def _fill(bq, bc1, bc2, aq, ac1, ac2, bb, ba, nt, L, bpx, bsz, apx, asz):
     i = bb
-    while i >= 0 and j < L:
-        if bq[i] > 0:
-            bpx[j] = i
-            bsz[j] = bq[i]
-            j += 1
-        i -= 1
-    for r in range(j, L):
-        bpx[r] = -1
-        bsz[r] = 0
-    j = 0
+    for r in range(L):
+        if i >= 0:
+            i = _next_down(bq, bc1, bc2, i)
+        if i >= 0:
+            bpx[r] = i
+            bsz[r] = bq[i]
+            i -= 1
+        else:
+            bpx[r] = -1
+            bsz[r] = 0
     i = ba
-    while i < nt and j < L:
-        if aq[i] > 0:
-            apx[j] = i
-            asz[j] = aq[i]
-            j += 1
-        i += 1
-    for r in range(j, L):
-        apx[r] = -1
-        asz[r] = 0
+    for r in range(L):
+        if i < nt:
+            i = _next_up(aq, ac1, ac2, i, nt)
+        if i < nt:
+            apx[r] = i
+            asz[r] = aq[i]
+            i += 1
+        else:
+            apx[r] = -1
+            asz[r] = 0
 
 
 @njit(cache=True)
@@ -79,6 +136,10 @@ def _rebuild(ts, typ, side, sh, px, opx, osh, etmap, start, end, base, nt, L,
              o_ts, o_et, o_es, o_ep, o_eq, o_ap, o_aq, o_bp, o_bq, cnt):
     bq = np.zeros(nt, np.int64)
     aq = np.zeros(nt, np.int64)
+    nb1 = (nt >> B1) + 1
+    nb2 = (nb1 >> B1) + 1
+    bc1 = np.zeros(nb1, np.int32); bc2 = np.zeros(nb2, np.int32)
+    ac1 = np.zeros(nb1, np.int32); ac2 = np.zeros(nb2, np.int32)
     bb = -1
     ba = nt
     bpx = np.full(L, -1, np.int64); bsz = np.zeros(L, np.int64)
@@ -93,9 +154,10 @@ def _rebuild(ts, typ, side, sh, px, opx, osh, etmap, start, end, base, nt, L,
         cnt[0, EVENTS] += 1
         cnt[1, EVENTS] += s
         p = px[n]
-        if p % TICK != 0:
-            cnt[0, SUBPENNY] += 1
-            cnt[1, SUBPENNY] += s
+        if p % TICK != 0:   # >= $1: invalid; < $1 (deep stub quotes): floored to the cent
+            c = SUBPENNY if p >= ONE_DOLLAR else SUBPENNY_LT1
+            cnt[0, c] += 1
+            cnt[1, c] += s
         idx = p // TICK - base
         isbid = side[n] == 1
         if et == 2:  # execution of a resting order: must sit at its own side's best
@@ -105,17 +167,17 @@ def _rebuild(ts, typ, side, sh, px, opx, osh, etmap, start, end, base, nt, L,
         if et == 5:
             oidx = opx[n] // TICK - base
             if isbid:
-                bb = _apply(bq, oidx, -osh[n], True, bb, nt, cnt, s)
-                bb = _apply(bq, idx, sh[n], True, bb, nt, cnt, s)
+                bb = _apply(bq, bc1, bc2, oidx, -osh[n], True, bb, nt, cnt, s)
+                bb = _apply(bq, bc1, bc2, idx, sh[n], True, bb, nt, cnt, s)
             else:
-                ba = _apply(aq, oidx, -osh[n], False, ba, nt, cnt, s)
-                ba = _apply(aq, idx, sh[n], False, ba, nt, cnt, s)
+                ba = _apply(aq, ac1, ac2, oidx, -osh[n], False, ba, nt, cnt, s)
+                ba = _apply(aq, ac1, ac2, idx, sh[n], False, ba, nt, cnt, s)
         else:
             d = sh[n] if et == 1 else -sh[n]
             if isbid:
-                bb = _apply(bq, idx, d, True, bb, nt, cnt, s)
+                bb = _apply(bq, bc1, bc2, idx, d, True, bb, nt, cnt, s)
             else:
-                ba = _apply(aq, idx, d, False, ba, nt, cnt, s)
+                ba = _apply(aq, ac1, ac2, idx, d, False, ba, nt, cnt, s)
         if bb >= 0 and ba < nt:
             if bb > ba:
                 cnt[0, CROSSED] += 1
@@ -123,7 +185,7 @@ def _rebuild(ts, typ, side, sh, px, opx, osh, etmap, start, end, base, nt, L,
             elif bb == ba:
                 cnt[0, LOCKED] += 1
                 cnt[1, LOCKED] += s
-        _fill(bq, aq, bb, ba, nt, L, bpx, bsz, apx, asz)
+        _fill(bq, bc1, bc2, aq, ac1, ac2, bb, ba, nt, L, bpx, bsz, apx, asz)
         changed = False
         for r in range(L):
             if (bpx[r] != pbpx[r] or bsz[r] != pbsz[r] or apx[r] != papx[r]

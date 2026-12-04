@@ -203,9 +203,101 @@ def test_validate_ok(tmp_path):
     ((A(T, 1, "B", 100, D10), E(T, 1, 500)), "bad_exec"),
     ((D(T, 77),), "unknown_ref"),
     ((A(T, 1, "B", 100, D10 + 100), A(T, 2, "S", 100, D10)), "crossed"),
+    ((A(T, 1, "B", 100, D10 + 1),), "subpenny"),               # $10.0001: illegal
 ])
 def test_validate_catches(tmp_path, bad, key):
     rows = _rows(tmp_path, *bad)
     assert key in rows[0]["failed"]
     with pytest.raises(BookValidationError):
         assert_ok(rows)
+
+
+# ------------------------------------------------------------------ randomized vs brute force
+def _brute_snapshots(msgs, L=10):
+    """Dict-of-levels reference book; returns the emitted top-L snapshots."""
+    lv = {1: {}, -1: {}}
+    prev, out = None, []
+    for i in range(len(msgs["ts_ns"])):
+        t, sd = chr(msgs["type"][i]), int(msgs["side"][i])
+        book = lv[sd]
+
+        def add(p, q):
+            book[p] = book.get(p, 0) + q
+            if book[p] <= 0:
+                del book[p]
+        if t == "A":
+            add(int(msgs["price"][i]), int(msgs["shares"][i]))
+        elif t in "EXD":
+            add(int(msgs["price"][i]), -int(msgs["shares"][i]))
+        elif t == "U":
+            add(int(msgs["old_price"][i]), -int(msgs["old_shares"][i]))
+            add(int(msgs["price"][i]), int(msgs["shares"][i]))
+        bids = sorted(lv[1].items(), reverse=True)[:L]
+        asks = sorted(lv[-1].items())[:L]
+        pad = lambda x: x + [(0, 0)] * (L - len(x))  # noqa: E731
+        cur = (tuple(pad(bids)), tuple(pad(asks)))
+        if cur != prev:
+            out.append(cur)
+            prev = cur
+    return out
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_rebuild_matches_bruteforce(seed):
+    from lobpred.itch.parser import COLS, DTYPES
+    rng = np.random.default_rng(seed)
+    live, rows, ref = {}, [], 0
+    stubs_bid = [100, 5_000, 1_000_000]                 # $0.01, $0.50, $100.00
+    stubs_ask = [1_999_999_900, 50_000_000, 3_000_000]  # $199,999.99, $5,000, $300
+    for n in range(4000):
+        r = rng.random()
+        if r < 0.45 or not live:
+            ref += 1
+            side = 1 if rng.random() < 0.5 else -1
+            if rng.random() < 0.05:
+                px = int(rng.choice(stubs_bid if side == 1 else stubs_ask))
+            else:   # +-300 ticks around $20 with wide gaps -> crosses 64/4096-tick edges
+                off = int(rng.integers(1, 300)) * (1 if rng.random() < 0.7 else 17)
+                px = 200_000 - off * 100 if side == 1 else 200_100 + off * 100
+            sh = int(rng.integers(1, 500))
+            live[ref] = [side, px, sh]
+            rows.append(dict(type=ord("A"), ref=ref, side=side, price=px, shares=sh))
+        else:
+            k = int(rng.choice(list(live)))
+            side, px, sh = live[k]
+            if r < 0.6:
+                q = int(rng.integers(1, sh + 1))
+                rows.append(dict(type=ord("E"), ref=k, side=side, price=px, shares=q))
+            elif r < 0.75:
+                q = int(rng.integers(1, sh + 1))
+                rows.append(dict(type=ord("X"), ref=k, side=side, price=px, shares=q))
+            elif r < 0.9:
+                q = sh
+                rows.append(dict(type=ord("D"), ref=k, side=side, price=px, shares=q))
+            else:
+                ref += 1
+                npx = px + int(rng.integers(-5, 6)) * 100
+                nsh = int(rng.integers(1, 500))
+                rows.append(dict(type=ord("U"), ref=k, new_ref=ref, side=side, price=npx,
+                                 shares=nsh, old_price=px, old_shares=sh))
+                del live[k]
+                live[ref] = [side, npx, nsh]
+                continue
+            live[k][2] -= q
+            if live[k][2] == 0:
+                del live[k]
+    msgs = {c: np.array([rw.get(c, 0) for rw in rows], DTYPES[c]) for c in COLS}
+    msgs["ts_ns"] = np.arange(1, len(rows) + 1, dtype=np.int64) * 1000
+    snap, cnt = rebuild_book(msgs)
+    expect = _brute_snapshots(msgs)
+    assert len(snap["ts_ns"]) == len(expect)
+    for i, (bids, asks) in enumerate(expect):
+        assert [(int(p), int(q)) for p, q in zip(snap["bid_p"][i], snap["bid_q"][i])] == list(bids)
+        assert [(int(p), int(q)) for p, q in zip(snap["ask_p"][i], snap["ask_q"][i])] == list(asks)
+    assert cnt["all_day"]["neg_level"] == 0
+    assert cnt["tick_range"]["n_ticks"] > 10**7      # stubs really stretch the grid
+
+
+def test_subpenny_below_one_dollar_is_legal(tmp_path):
+    rows = _rows(tmp_path, A(T, 1, "B", 100, D10), A(T, 2, "B", 5, 5405))   # $0.5405 stub
+    assert rows[0]["ok"] and rows[0]["subpenny_lt1"] == 1 and rows[0]["subpenny"] == 0

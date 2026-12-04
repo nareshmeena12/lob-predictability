@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 RUNTIMES = ("local", "box", "colab")
-DATA_KEYS = {"raw", "books", "meta"}
+DATA_KEYS = {"raw", "msgs", "books", "meta", "pilot"}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "default.yaml"
 

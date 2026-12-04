@@ -1,4 +1,4 @@
-"""ITCH 5.0 decoding (A F E C X D U R S H P) and pass 1: split messages by stock.
+"""ITCH 5.0 decoding (A F E C X D U R S H P Q) and pass 1: split messages by stock.
 
 Pass 1 streams one day, keeps a global order map ref -> (locate, side, price,
 shares) across *all* stocks (E/C/X/D/U carry no side/price), and writes resolved
@@ -6,14 +6,18 @@ messages for the selected locates. The map is an open-addressing hash table in
 numba (linear probing, backward-shift deletion): ~400 M messages/day rule out a
 typed Dict.
 
+The same pass also fills a cheap per-locate **census** for every symbol (book
+messages in regular hours, regular-hours trades: count, volume, VWAP, OHLC,
+opening/closing cross prices, halts), used for stock selection (M2).
+
 Output columns per kept message (`COLS`):
   ts_ns, locate, type (ASCII code), ref, new_ref, side (+1 bid / -1 ask),
   shares   A/F/U: displayed shares added; E/C/X: shares removed; D: remaining removed;
-           P: trade size
+           P: trade size; Q: cross size
   price    order price (U: new price), x10 000
   old_price, old_shares   U only: the replaced order
-  xprice   C: execution price; P: trade price
-  flag     C: printable (Y/N); S: event code; H: trading state
+  xprice   C: execution price; P: trade price; Q: cross price
+  flag     C: printable (Y/N); S: event code; H: trading state; Q: cross type (O/C/H/I)
 """
 
 from __future__ import annotations
@@ -34,12 +38,21 @@ C = {c: i for i, c in enumerate(COLS)}
 DTYPES = {"ts_ns": np.int64, "locate": np.uint16, "type": np.uint8, "ref": np.int64,
           "new_ref": np.int64, "side": np.int8, "shares": np.int64, "price": np.int64,
           "old_price": np.int64, "old_shares": np.int64, "xprice": np.int64, "flag": np.uint8}
-DIR_COLS = ("locate", "symbol", "market_category", "issue_classification", "etp_flag",
-            "round_lot")
+DIR_COLS = ("locate", "symbol", "market_category", "financial_status", "round_lot",
+            "issue_classification", "issue_subtype", "authenticity", "etp_flag")
 # per-locate order bookkeeping (lstat rows)
 ADDS, REMOVED, UNKNOWN_REF, BAD_EXEC, BAD_CANCEL = range(5)
 LSTAT_NAMES = ("adds", "removed", "unknown_ref", "bad_exec", "bad_cancel")
+# per-locate census (cstat rows); prices x10 000
+CENSUS_NAMES = ("n_book_rth", "n_trades_rth", "volume_rth", "notional_rth", "open_rth",
+                "close_rth", "high_rth", "low_rth", "open_cross", "close_cross",
+                "n_halt_rth", "state_pre_rth")
+(BOOK_RTH, TR_N, TR_VOL, TR_NOT, TR_OPEN, TR_CLOSE, TR_HIGH, TR_LOW, X_OPEN, X_CLOSE,
+ HALT_RTH, STATE_PRE) = range(len(CENSUS_NAMES))
+NO_LOW = np.iinfo(np.int64).max
 GOLDEN = np.uint64(0x9E3779B97F4A7C15)
+HOUR = 3600 * 10**9
+RTH_DEFAULT = (int(9.5 * HOUR), 16 * HOUR)
 
 
 # ---------------------------------------------------------------- order map
@@ -150,14 +163,37 @@ class OrderMap:
 
 
 # ---------------------------------------------------------------- decoding
+@njit(cache=True, inline="always")
+def _trade(cstat, loc, ts, px, sh, rs, re):
+    if ts >= rs and ts < re and sh > 0:
+        if cstat[TR_N, loc] == 0:
+            cstat[TR_OPEN, loc] = px
+        cstat[TR_N, loc] += 1
+        cstat[TR_VOL, loc] += sh
+        cstat[TR_NOT, loc] += px * sh
+        cstat[TR_CLOSE, loc] = px
+        if px > cstat[TR_HIGH, loc]:
+            cstat[TR_HIGH, loc] = px
+        if px < cstat[TR_LOW, loc]:
+            cstat[TR_LOW, loc] = px
+
+
+@njit(cache=True, inline="always")
+def _row(out, k, ts, loc, t, ref, nref, side, sh, px, opx, osh, xpx, flag):
+    out[k, 0] = ts; out[k, 1] = loc; out[k, 2] = t; out[k, 3] = ref
+    out[k, 4] = nref; out[k, 5] = side; out[k, 6] = sh; out[k, 7] = px
+    out[k, 8] = opx; out[k, 9] = osh; out[k, 10] = xpx; out[k, 11] = flag
+
+
 @njit(cache=True, nogil=True)
-def parse_chunk(buf, max_msgs, tab, shift, count,
-                keep, want, lstat, tcount, lcount, out, dirs):
+def parse_chunk(buf, max_msgs, tab, shift, count, keep, want, lstat, tcount, lcount,
+                cstat, rs, re, out, dirs):
     """Decode complete messages in `buf`; returns (n_out, n_dir, n_msgs).
 
     count: int64[1] live orders in the map (updated in place).
     keep: bool[65536] locates to output (R messages for symbols in `want` set it).
-    lcount: book-changing messages per locate (activity ranking).
+    lcount: book-changing messages per locate; cstat: census rows (see CENSUS_NAMES),
+    regular hours = [rs, re) ns since midnight.
     """
     n = buf.size
     pos = 0
@@ -175,6 +211,7 @@ def parse_chunk(buf, max_msgs, tab, shift, count,
         loc = u16(buf, m + 1)
         ts = u48(buf, m + 5)
         tcount[t] += 1
+        rth = ts >= rs and ts < re
         if t == 65 or t == 70:  # A, F
             ref = u64(buf, m + 11)
             side = 1 if buf[m + 19] == 66 else -1
@@ -184,14 +221,16 @@ def parse_chunk(buf, max_msgs, tab, shift, count,
             count[0] += 1
             lstat[ADDS, loc] += 1
             lcount[loc] += 1
+            if rth:
+                cstat[BOOK_RTH, loc] += 1
             if keep[loc]:
-                out[k, 0] = ts; out[k, 1] = loc; out[k, 2] = t; out[k, 3] = ref
-                out[k, 4] = 0; out[k, 5] = side; out[k, 6] = sh; out[k, 7] = px
-                out[k, 8] = 0; out[k, 9] = 0; out[k, 10] = 0; out[k, 11] = 0
+                _row(out, k, ts, loc, t, ref, 0, side, sh, px, 0, 0, 0, 0)
                 k += 1
         elif t == 69 or t == 67 or t == 88 or t == 68:  # E, C, X, D
             ref = u64(buf, m + 11)
             lcount[loc] += 1
+            if rth:
+                cstat[BOOK_RTH, loc] += 1
             i = t_find(tab, shift, ref + 1)
             if i < 0:
                 lstat[UNKNOWN_REF, loc] += 1
@@ -213,15 +252,17 @@ def parse_chunk(buf, max_msgs, tab, shift, count,
                 lstat[REMOVED, loc] += 1
             else:
                 tab[i, SHARES] = rem
+            xpx = 0
+            flag = 0
+            if t == 67:
+                flag = buf[m + 31]
+                xpx = u32(buf, m + 32)
+                if flag == 89:  # printable
+                    _trade(cstat, loc, ts, xpx, sh, rs, re)
+            elif t == 69:
+                _trade(cstat, loc, ts, px, sh, rs, re)
             if keep[loc]:
-                xpx = 0
-                flag = 0
-                if t == 67:
-                    flag = buf[m + 31]
-                    xpx = u32(buf, m + 32)
-                out[k, 0] = ts; out[k, 1] = loc; out[k, 2] = t; out[k, 3] = ref
-                out[k, 4] = 0; out[k, 5] = side; out[k, 6] = sh; out[k, 7] = px
-                out[k, 8] = 0; out[k, 9] = 0; out[k, 10] = xpx; out[k, 11] = flag
+                _row(out, k, ts, loc, t, ref, 0, side, sh, px, 0, 0, xpx, flag)
                 k += 1
         elif t == 85:  # U
             ref = u64(buf, m + 11)
@@ -229,6 +270,8 @@ def parse_chunk(buf, max_msgs, tab, shift, count,
             sh = u32(buf, m + 27)
             px = u32(buf, m + 31)
             lcount[loc] += 1
+            if rth:
+                cstat[BOOK_RTH, loc] += 1
             i = t_find(tab, shift, ref + 1)
             if i < 0:
                 lstat[UNKNOWN_REF, loc] += 1
@@ -241,31 +284,49 @@ def parse_chunk(buf, max_msgs, tab, shift, count,
             t_insert(tab, shift, nref + 1, loc, side, px, sh)
             lstat[ADDS, loc] += 1
             if keep[loc]:
-                out[k, 0] = ts; out[k, 1] = loc; out[k, 2] = t; out[k, 3] = ref
-                out[k, 4] = nref; out[k, 5] = side; out[k, 6] = sh; out[k, 7] = px
-                out[k, 8] = opx; out[k, 9] = osh; out[k, 10] = 0; out[k, 11] = 0
+                _row(out, k, ts, loc, t, ref, nref, side, sh, px, opx, osh, 0, 0)
+                k += 1
+        elif t == 80:  # P: non-displayed trade (does not touch the book)
+            sh = u32(buf, m + 20)
+            xpx = u32(buf, m + 32)
+            _trade(cstat, loc, ts, xpx, sh, rs, re)
+            if keep[loc]:
+                side = 1 if buf[m + 19] == 66 else -1
+                _row(out, k, ts, loc, t, u64(buf, m + 11), 0, side, sh, 0, 0, 0, xpx, 0)
+                k += 1
+        elif t == 81:  # Q: cross trade
+            sh = u64(buf, m + 11)
+            xpx = u32(buf, m + 27)
+            ctype = buf[m + 39]
+            if sh > 0:
+                if ctype == 79:      # 'O' opening cross
+                    cstat[X_OPEN, loc] = xpx
+                elif ctype == 67:    # 'C' closing cross
+                    cstat[X_CLOSE, loc] = xpx
+            if keep[loc]:
+                _row(out, k, ts, loc, t, u64(buf, m + 31), 0, 0, sh, 0, 0, 0, xpx, ctype)
+                k += 1
+        elif t == 72:  # H trading action
+            state = buf[m + 19]
+            if ts < rs:
+                cstat[STATE_PRE, loc] = state
+            elif ts < re and state != 84:   # anything but 'T' during regular hours
+                cstat[HALT_RTH, loc] += 1
+            if keep[loc]:
+                _row(out, k, ts, loc, t, 0, 0, 0, 0, 0, 0, 0, 0, state)
                 k += 1
         elif t == 82:  # R stock directory
             stock = u64(buf, m + 11)
             dirs[nd, 0] = loc; dirs[nd, 1] = stock; dirs[nd, 2] = buf[m + 19]
-            dirs[nd, 3] = buf[m + 26]; dirs[nd, 4] = buf[m + 33]; dirs[nd, 5] = u32(buf, m + 21)
+            dirs[nd, 3] = buf[m + 20]; dirs[nd, 4] = u32(buf, m + 21)
+            dirs[nd, 5] = buf[m + 26]; dirs[nd, 6] = u16(buf, m + 27)
+            dirs[nd, 7] = buf[m + 29]; dirs[nd, 8] = buf[m + 33]
             nd += 1
             for j in range(want.size):
                 if want[j] == stock:
                     keep[loc] = True
-        elif t == 83 or ((t == 72 or t == 80) and keep[loc]):  # S always; H, P if kept
-            out[k, 0] = ts; out[k, 1] = loc; out[k, 2] = t; out[k, 3] = 0
-            out[k, 4] = 0; out[k, 5] = 0; out[k, 6] = 0; out[k, 7] = 0
-            out[k, 8] = 0; out[k, 9] = 0; out[k, 10] = 0; out[k, 11] = 0
-            if t == 83:
-                out[k, 11] = buf[m + 11]
-            elif t == 72:
-                out[k, 11] = buf[m + 19]
-            else:
-                out[k, 3] = u64(buf, m + 11)
-                out[k, 5] = 1 if buf[m + 19] == 66 else -1
-                out[k, 6] = u32(buf, m + 20)
-                out[k, 10] = u32(buf, m + 32)
+        elif t == 83:  # S system event (kept always, locate 0)
+            _row(out, k, ts, loc, t, 0, 0, 0, 0, 0, 0, 0, 0, buf[m + 11])
             k += 1
     return k, nd, nm
 
@@ -279,12 +340,17 @@ def decode_symbol(code: int) -> str:
     return int(code).to_bytes(8, "big", signed=True).decode("ascii").strip()
 
 
+def _chr(x: int) -> str:
+    return chr(int(x)) if x else ""
+
+
 @dataclass
 class Pass1Result:
     directory: pl.DataFrame                       # one row per R message
-    msgs: dict[str, dict[str, np.ndarray]]        # symbol -> columns (book msgs, P, H)
+    msgs: dict[str, dict[str, np.ndarray]]        # symbol -> columns (book msgs, P, Q, H)
     system: dict[str, np.ndarray]                 # S messages (ts_ns, flag)
     order_checks: dict[str, dict[str, int]]       # symbol -> adds/removed/... + live
+    census: pl.DataFrame                          # one row per directory symbol
     locate_counts: np.ndarray                     # book-changing msgs per locate
     type_counts: dict[str, int]
     n_messages: int
@@ -293,19 +359,68 @@ class Pass1Result:
     extra: dict = field(default_factory=dict)
 
 
+def _decode_directory(d: np.ndarray) -> pl.DataFrame:
+    sub = d[:, 6]
+    return pl.DataFrame({
+        "locate": d[:, 0].astype(np.uint16),
+        "symbol": [decode_symbol(x) for x in d[:, 1]],
+        "market_category": [_chr(x) for x in d[:, 2]],
+        "financial_status": [_chr(x) for x in d[:, 3]],
+        "round_lot": d[:, 4],
+        "issue_classification": [_chr(x) for x in d[:, 5]],
+        "issue_subtype": [(_chr(x >> 8) + _chr(x & 0xFF)).strip() for x in sub],
+        "authenticity": [_chr(x) for x in d[:, 7]],
+        "etp_flag": [_chr(x) for x in d[:, 8]],
+    })
+
+
+def _census_frame(directory: pl.DataFrame, lcount: np.ndarray,
+                  cstat: np.ndarray) -> pl.DataFrame:
+    loc = directory["locate"].to_numpy().astype(np.int64)
+    c = {nm: cstat[i, loc] for i, nm in enumerate(CENSUS_NAMES)}
+    n = c["n_trades_rth"]
+    vol = c["volume_rth"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        vwap = np.where(vol > 0, c["notional_rth"] / np.maximum(vol, 1) / 1e4, np.nan)
+    px = lambda a: np.where(n > 0, a / 1e4, np.nan)  # noqa: E731
+    return directory.with_columns(
+        pl.Series("n_book_day", lcount[loc]),
+        pl.Series("n_book_rth", c["n_book_rth"]),
+        pl.Series("n_trades_rth", n),
+        pl.Series("volume_rth", vol),
+        pl.Series("vwap_rth", vwap),
+        pl.Series("open_rth", px(c["open_rth"])),
+        pl.Series("high_rth", px(c["high_rth"])),
+        pl.Series("low_rth", px(np.where(n > 0, c["low_rth"], 0))),
+        pl.Series("close_rth", px(c["close_rth"])),
+        pl.Series("open_cross", np.where(c["open_cross"] > 0, c["open_cross"] / 1e4, np.nan)),
+        pl.Series("close_cross", np.where(c["close_cross"] > 0, c["close_cross"] / 1e4, np.nan)),
+        pl.Series("n_halt_rth", c["n_halt_rth"]),
+        pl.Series("state_pre_rth", [_chr(x) for x in c["state_pre_rth"]]),
+    ).with_columns(
+        halted=(pl.col("n_halt_rth") > 0) | ~pl.col("state_pre_rth").is_in(["", "T"]))
+
+
 def run_pass1(path: str | Path, symbols: list[str] | None = None,
-              limit_messages: int | None = None, capacity_log2: int = 22,
-              chunk_bytes: int = 16 << 20) -> Pass1Result:
-    """Stream one ITCH day; keep resolved messages for `symbols` (None: only count)."""
+              limit_messages: int | None = None, rth: tuple[int, int] = RTH_DEFAULT,
+              capacity_log2: int = 22, chunk_bytes: int = 16 << 20) -> Pass1Result:
+    """Stream one ITCH day; keep resolved messages for `symbols` (None: census only).
+
+    Kept rows are split by locate after every chunk and stored as typed columns, so
+    memory is ~77 B per kept message.
+    """
     t0 = time.time()
     om = OrderMap(capacity_log2)
     count = np.zeros(1, np.int64)
     keep = np.zeros(65536, np.bool_)
     want = np.array([encode_symbol(s) for s in (symbols or [])], np.int64)
-    lstat = np.zeros((5, 65536), np.int64)
+    lstat = np.zeros((len(LSTAT_NAMES), 65536), np.int64)
+    cstat = np.zeros((len(CENSUS_NAMES), 65536), np.int64)
+    cstat[TR_LOW] = NO_LOW
     tcount = np.zeros(256, np.int64)
     lcount = np.zeros(65536, np.int64)
-    outs, dirs_all = [], []
+    parts: dict[int, dict[str, list[np.ndarray]]] = {}
+    sys_parts, dirs_all = [], []
     out = np.empty((0, len(COLS)), np.int64)
     budget = limit_messages if limit_messages is not None else np.iinfo(np.int64).max
     n_msgs = 0
@@ -319,56 +434,63 @@ def run_pass1(path: str | Path, symbols: list[str] | None = None,
         dirs = np.empty((buf.size // 41 + 1, len(DIR_COLS)), np.int64)
         om.count = int(count[0])
         om.reserve(buf.size // 38)                # A is the shortest add (36 B + 2)
-        k, nd, nm = parse_chunk(buf, budget - n_msgs, om.tab, om.shift, count, keep, want, lstat, tcount,
-                                lcount, out, dirs)
+        k, nd, nm = parse_chunk(buf, budget - n_msgs, om.tab, om.shift, count, keep, want,
+                                lstat, tcount, lcount, cstat, int(rth[0]), int(rth[1]),
+                                out, dirs)
         n_msgs += nm
-        if k:
-            outs.append(out[:k].copy())
         if nd:
             dirs_all.append(dirs[:nd].copy())
+        if k:
+            _split_chunk(out[:k], parts, sys_parts)
     om.count = int(count[0])
 
     d = np.concatenate(dirs_all) if dirs_all else np.empty((0, len(DIR_COLS)), np.int64)
-    directory = pl.DataFrame({
-        "locate": d[:, 0].astype(np.uint16),
-        "symbol": [decode_symbol(x) for x in d[:, 1]],
-        "market_category": [chr(x) for x in d[:, 2]],
-        "issue_classification": [chr(x) for x in d[:, 3]],
-        "etp_flag": [chr(x) for x in d[:, 4]],
-        "round_lot": d[:, 5],
-    })
-    allm = np.concatenate(outs) if outs else np.empty((0, len(COLS)), np.int64)
+    directory = _decode_directory(d)
     loc_sym = dict(zip(directory["locate"].to_list(), directory["symbol"].to_list()))
+    sysr = np.concatenate(sys_parts) if sys_parts else np.empty((0, 2), np.int64)
+    system = {"ts_ns": sysr[:, 0].copy(), "flag": sysr[:, 1].astype(np.uint8)}
 
-    sysmask = allm[:, C["type"]] == ord("S")
-    system = {"ts_ns": allm[sysmask, 0].copy(), "flag": allm[sysmask, 11].astype(np.uint8)}
-    rest = allm[~sysmask]
-    order = np.argsort(rest[:, 1], kind="stable")
-    rest = rest[order]
-    locs, starts = np.unique(rest[:, 1], return_index=True)
-    bounds = list(starts[1:]) + [len(rest)]
     live = om.live_by_locate()
     msgs, checks = {}, {}
-    for loc, a, b in zip(locs, starts, bounds):
-        sym = loc_sym.get(int(loc), f"LOC{int(loc)}")
-        msgs[sym] = {c: rest[a:b, i].astype(DTYPES[c]) for i, c in enumerate(COLS)}
     for loc in np.flatnonzero(keep):
         sym = loc_sym.get(int(loc), f"LOC{int(loc)}")
+        p = parts.pop(int(loc), None)
+        msgs[sym] = ({c: np.concatenate(v) for c, v in p.items()} if p
+                     else {c: np.empty(0, DTYPES[c]) for c in COLS})
         checks[sym] = {nm_: int(lstat[i, loc]) for i, nm_ in enumerate(LSTAT_NAMES)}
         checks[sym]["live_actual"] = int(live[loc])
-        msgs.setdefault(sym, {c: np.empty(0, DTYPES[c]) for c in COLS})
     return Pass1Result(
         directory=directory, msgs=msgs, system=system, order_checks=checks,
-        locate_counts=lcount, n_messages=n_msgs, seconds=time.time() - t0,
-        truncated=reader.truncated,
+        census=_census_frame(directory, lcount, cstat), locate_counts=lcount,
+        n_messages=n_msgs, seconds=time.time() - t0, truncated=reader.truncated,
         type_counts={chr(i): int(v) for i, v in enumerate(tcount) if v},
         extra={"live_orders_total": om.count, "map_capacity": 1 << om.bits},
     )
 
 
+def _split_chunk(rows: np.ndarray, parts: dict, sys_parts: list) -> None:
+    sysm = rows[:, C["type"]] == ord("S")
+    if sysm.any():
+        sys_parts.append(rows[sysm][:, [C["ts_ns"], C["flag"]]].copy())
+        rows = rows[~sysm]
+    if not rows.size:
+        return
+    rows = rows[np.argsort(rows[:, C["locate"]], kind="stable")]
+    locs, starts = np.unique(rows[:, C["locate"]], return_index=True)
+    ends = np.append(starts[1:], len(rows))
+    for loc, a, b in zip(locs, starts, ends):
+        p = parts.setdefault(int(loc), {c: [] for c in COLS})
+        for i, c in enumerate(COLS):
+            p[c].append(rows[a:b, i].astype(DTYPES[c]))
+
+
 def save_msgs(cols: dict[str, np.ndarray], path: str | Path) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    np.savez(path, **cols)
+    """Write one stock-day of pass-1 messages (atomic: tmp file then rename)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.stem + ".tmp.npz")
+    np.savez(tmp, **cols)
+    tmp.replace(path)
 
 
 def load_msgs(path: str | Path) -> dict[str, np.ndarray]:

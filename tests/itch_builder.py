@@ -23,9 +23,9 @@ def _sym(s: str) -> bytes:
     return s.ljust(8).encode()
 
 
-def R(loc, sym, cls="C", cat="Q", etp="N", ts=None):
+def R(loc, sym, cls="C", cat="Q", etp="N", auth="P", ts=None):
     b = (_hdr("R", loc, ts) + _sym(sym) + cat.encode() + b"N" + struct.pack(">I", 100)
-         + b"N" + cls.encode() + b"Z " + b"P" + b"N" + b"N" + b"1" + etp.encode()
+         + b"N" + cls.encode() + b"Z " + auth.encode() + b"N" + b"N" + b"1" + etp.encode()
          + struct.pack(">I", 0) + b"N")
     assert len(b) == 39
     return _frame(b)
@@ -75,6 +75,13 @@ def H(loc, sym, state="T", ts=None):
 def P(loc, ref, side, shares, price, sym="X", ts=None):
     return _frame(_hdr("P", loc, ts) + struct.pack(">Q", ref) + side.encode()
                   + struct.pack(">I", shares) + _sym(sym) + struct.pack(">IQ", price, 1))
+
+
+def Q(loc, shares, price, ctype="O", sym="X", match=1, ts=None):
+    b = (_hdr("Q", loc, ts) + struct.pack(">Q", shares) + _sym(sym)
+         + struct.pack(">IQ", price, match) + ctype.encode())
+    assert len(b) == 40
+    return _frame(b)
 
 
 def gz(data: bytes) -> bytes:

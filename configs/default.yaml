@@ -7,8 +7,10 @@ runtime:                      # select with --runtime; paths below are relative 
 
 paths:                        # data paths are under data_root (or root), results under results_root
   raw: data/raw
+  msgs: data/msgs              # pass-1 per-stock message arrays (intermediate, not pushed)
   books: data/books
   meta: data/meta
+  pilot: data/pilot            # --pilot builds go here (msgs/, books/, meta/)
   runs: results/runs
   tables: results/tables
   figures: results/figures
@@ -20,11 +22,27 @@ data:
     val:   ["2025-12-11"]
     test:  ["2025-12-12"]
   session: {start: "10:00", end: "15:30", half_day_end: "12:30"}   # ET; VERIFY vs paper
+  rth: {start: "09:30", end: "16:00", half_day_end: "13:00"}       # census trades / OHLC
   half_days: ["2025-11-28"]
   stocks_file: configs/stocks.yaml
   n_stocks: 20
   min_price: 5.0
   levels: 10
+
+selection:                     # scripts/select_stocks.py (SPEC §3)
+  census_day: "2025-12-08"
+  market_categories: [Q, G, S] # Nasdaq-listed (Global Select / Global / Capital Market)
+  issue_classifications: [C]   # common stock (A = ADR is excluded)
+  top_n: 1000                  # rank by regular-hours book messages, keep top N
+  per_decile: 2
+  price_quantiles: [0.25, 0.75]  # within each decile pick the names nearest these log-price quantiles
+  min_trades: 100              # regular-hours trades on the census day (drops illiquid oddities)
+
+build:
+  day_workers: 6               # pass 1: one process per day file
+  workers: null                # pass 2 pool size (null = all cores)
+  plot_window: ["11:00", "12:00"]   # spot-check plots (SPEC §2.5 check 6)
+  plot_symbols: 3              # first N stocks of stocks.yaml get plots on the first day
 
 hf:
   repo_id: nareshmeena12/lob-predictability-data
