@@ -9,7 +9,8 @@
 #   4. evaluate W1 (per-stock + deepLOB_abs + pooled; TSFM; 2019 if present), W2, W3
 #   5. cross-window summary  ->  6. analyse W1/W2/W3  ->  export to $HOME/lob-results/<plan>
 # Pooled and TSFM models are not retrained here (TSFM only re-forecasts to save the quantiles).
-#   bash slurm/rerun_v2.sh 2>&1 | tee logs/rerun_v2_$(date +%m%d_%H%M).log
+#   bash slurm/run_partA.sh 2>&1 | tee logs/partA_$(date +%m%d_%H%M).log
+# TSFM uses the model cache TSFM_HF_HOME (default /pscratch/sd/n/naresh/tideforge/hf), offline.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 source slurm/env.sh
@@ -34,7 +35,7 @@ tsfm_pid=""
 if [ "$RUN_TSFM" = "1" ]; then
   TSFM_GPU="${GPUS##*,}"
   stamp "step 1: TSFM W1 (forecasts + calibration) on GPU $TSFM_GPU in the background -> logs/tsfm_v2_$LOG_ID.log"
-  CUDA_VISIBLE_DEVICES="$TSFM_GPU" OMP_NUM_THREADS=8 python scripts/run_tsfm.py "${COMMON[@]}" \
+  CUDA_VISIBLE_DEVICES="$TSFM_GPU" OMP_NUM_THREADS=8 HF_HOME="${TSFM_HF_HOME:-/pscratch/sd/n/naresh/tideforge/hf}"       HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python scripts/run_tsfm.py "${COMMON[@]}" \
       > "logs/tsfm_v2_$LOG_ID.log" 2>&1 &
   tsfm_pid=$!
 fi
