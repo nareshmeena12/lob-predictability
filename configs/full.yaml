@@ -26,7 +26,7 @@ selection:
   per_decile: 2                 # low- and high-price stock in every decile
 
 train:
-  train_downsample: 10          # paper: 10
+  train_downsample: 2           # paper: 10 (DEVIATIONS #20); W1 was trained with 2
   max_epochs: 30                # paper: 50 (DEVIATIONS #4)
   patience: 5                   # paper: 10
 

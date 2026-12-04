@@ -76,3 +76,7 @@ usually with shorter queue waits; up to 6 GPUs run at once in the training phase
 | Preflight of all stages on one stock | — | `slurm/preflight.sbatch` | `results/<plan>/preflight/preflight.json` |
 
 Not done: 30+ stocks.
+
+## Future work (not planned)
+
+- **Second market (crypto): dropped.** The Hugging Face dataset `Goooddy/crypto-lob-stream` was checked on 2026-12-05. It holds only Binance BTC/ETH/SOL for 2026-06 to 2026-08. Its depth diffs break their sequence every hour (about 5 continuous minutes per hour), and full snapshots are about 48 h apart, so a book cannot be resynchronised after a gap. A possible alternative is Tardis.dev, whose free first-of-month files include full L2 incremental books with snapshots, at one day per month. No crypto code exists in the repo.

@@ -90,7 +90,7 @@ def test_full_is_default_and_mini_fallback():
                                     "val": ["2025-12-11"], "test": ["2025-12-12"]}
     assert (full["data"]["n_stocks"], full["selection"]["per_decile"]) == (20, 2)
     assert (full["train"]["train_downsample"], full["train"]["max_epochs"],
-            full["train"]["patience"]) == (10, 30, 5)
+            full["train"]["patience"]) == (2, 30, 5)
     assert mini["data"]["days"] == {"train": ["2025-12-08"], "val": ["2025-12-09"],
                                     "test": ["2025-12-10"]}
     assert (mini["data"]["n_stocks"], mini["selection"]["per_decile"]) == (10, 1)
