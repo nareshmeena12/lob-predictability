@@ -1,0 +1,18 @@
+# DATABENTO study (Part B): XNAS.ITCH mbp-10, 2025-11-03 .. 2026-04-30, 20 stocks
+# (configs/stocks_databento.yaml), paper-style rolling windows (DEVIATIONS #23).
+# Data stays on $PSCRATCH (data/databento/ is git-ignored; academic credits, never published).
+extends: default.yaml
+plan: databento
+
+paths:
+  raw: data/databento/raw        # {SYMBOL}/{YYYY-MM}.dbn.zst
+  books: data/databento/books    # {SYMBOL}/{day}.parquet, SPEC §2.3 schema
+  meta: data/databento/meta      # stock_day_stats, validation, convert logs, crosscheck inputs
+  runs: results/databento/runs
+  tables: results/databento/tables
+  figures: results/databento/figures
+
+data:
+  stocks_file: configs/stocks_databento.yaml
+  n_stocks: 20
+  half_days: ["2025-11-28", "2025-12-24"]   # session 09:40-12:50

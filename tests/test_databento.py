@@ -54,3 +54,35 @@ def test_replacement_same_decile_and_side():
     assert new["symbol"] not in ("S28", "S29") and new["symbol"] in ("S30", "S31")
     assert "2026-03" in new["reason"]
     assert {r["symbol"]: r["complete"] for r in cov}["S28"] is False     # API error = no data
+
+
+def test_fetch_plan_and_partial_refetch(tmp_path, monkeypatch):
+    from lobpred.databento.common import raw_file, tmp_marker
+    from lobpred.databento.fetch import fetch_all, plan_missing
+    done = raw_file(tmp_path, "AAA", "2025-11")
+    done.parent.mkdir(parents=True)
+    done.write_bytes(b"ok")
+    part = raw_file(tmp_path, "AAA", "2025-12")
+    part.write_bytes(b"half")
+    tmp_marker(part).write_text("downloading")
+    todo = plan_missing(tmp_path, ["AAA"], ["2025-11", "2025-12"], log=lambda m: None)
+    assert todo == [("AAA", "2025-12")] and not part.exists() and not tmp_marker(part).exists()
+
+    calls = []
+
+    class TS:
+        def get_range(self, dataset, symbols, schema, start, end, path):
+            calls.append((symbols[0], start, end))
+            if len(calls) == 1:
+                raise RuntimeError("timeout")             # first attempt fails, retried
+            assert not __import__("pathlib").Path(path).exists()
+            __import__("pathlib").Path(path).write_bytes(b"data")
+
+    class C:
+        timeseries = TS()
+
+    import lobpred.databento.fetch as F
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    failed = fetch_all(tmp_path, todo, C, workers=2, log=lambda m: None)
+    assert failed == [] and part.read_bytes() == b"data" and not tmp_marker(part).exists()
+    assert calls[-1] == ("AAA", "2025-12-01", "2026-01-01")
