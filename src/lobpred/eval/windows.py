@@ -11,8 +11,11 @@ per-window tables and writes, under `<plan results>/windows/`:
 * tables/cross_window_horizon.{csv,tex}: predictability horizon per stock and window, its
   mean, and the characteristics (over all days of all windows).
 * figures/fig1_ce_improvement_by_window.png: figure 1 with one panel per window.
-* figures/fig3_horizon_vs_ratio_windows.png: figure 3 with the median predictability
-  horizon over windows and a min-max bar per stock.
+* tables/cross_window_correlations.{csv,tex}: Spearman / partial Spearman (control
+  log n_events) of the predictability horizon and dCE% at h = 10, 50, 100 against the stock
+  characteristics: per window, for the per-window medians, and for the pooled model.
+* figures/fig3_horizon_vs_ratio_windows.png: figure 3, left = per-stock models (median
+  horizon over windows, min-max bar), right = pooled model (W1).
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ import pandas as pd
 
 from ..runlog import git_hash, write_json
 from . import analysis as A
+from .correlations import (DCE_HORIZONS, correlation_table, per_stock_targets, pooled_targets,
+                           with_pooled_dce)
 from .metrics import BENCH
 
 
@@ -91,6 +96,14 @@ def cross_window_horizon(mcs: pd.DataFrame, chars: pd.DataFrame | None) -> pd.Da
     return out.sort_values(["decile", "stock"] if "decile" in out else ["stock"]).reset_index(drop=True)
 
 
+def median_by_stock(metrics: pd.DataFrame, hz: pd.DataFrame, reps=A.REP_ORDER) -> pd.DataFrame:
+    """Per stock: horizon median/min/max over windows + median dCE% per rep at DCE_HORIZONS."""
+    m = metrics[metrics["model"].isin(reps) & metrics["horizon"].isin(DCE_HORIZONS)]
+    piv = m.groupby(["stock", "model", "horizon"])["ce_improvement_pct"].median().unstack(["model", "horizon"])
+    piv.columns = [f"dCE%_{r}_h{h}" for r, h in piv.columns]
+    return hz.merge(piv.reset_index(), on="stock", how="left")
+
+
 def fig_ce_by_window(metrics: pd.DataFrame, out: Path) -> Path:
     plt = A._plt()
     wins = list(dict.fromkeys(metrics["window"]))
@@ -104,34 +117,6 @@ def fig_ce_by_window(metrics: pd.DataFrame, out: Path) -> Path:
                  color=A.INK, fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
     return A._save(fig, out)
-
-
-def fig_horizon_vs_ratio_windows(hz: pd.DataFrame, horizons, out: Path) -> tuple[Path, tuple]:
-    """Median predictability horizon over windows (dot) with its min-max range (bar)."""
-    plt = A._plt()
-    s = hz.dropna(subset=["updates_per_price_change", "horizon_median"])
-    grid = [0] + list(horizons)
-    idx = lambda v: np.interp(v, grid, range(len(grid)))     # position on the categorical grid
-    y, lo, hi = idx(s["horizon_median"]), idx(s["horizon_min"]), idx(s["horizon_max"])
-    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
-    A._style(ax)
-    ax.errorbar(s["updates_per_price_change"], y, yerr=[y - lo, hi - y], fmt="none",
-                ecolor="#257de0", elinewidth=1.5, capsize=3, alpha=0.6, zorder=2)
-    ax.scatter(s["updates_per_price_change"], y, s=48, color="#257de0", edgecolor="white",
-               linewidth=2, zorder=3)
-    for xi, yi, st in zip(s["updates_per_price_change"], y, s["stock"]):
-        ax.annotate(st, (xi, yi), xytext=(5, 4), textcoords="offset points", fontsize=8, color=A.INK)
-    rho = A.spearman(s["updates_per_price_change"], s["horizon_median"])
-    A.log_x_plain(ax)
-    ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
-    ax.text(0.02, 0.97, f"Spearman ρ (median horizon) = {rho[0]:.2f}  (p = {rho[1]:.3f}, n = {rho[2]})",
-            transform=ax.transAxes, va="top", fontsize=9, color=A.INK)
-    ax.set_xlabel("Order-book updates per mid-price change (mean over days)", color=A.INK, fontsize=10)
-    ax.set_ylabel("Predictability horizon h", color=A.INK, fontsize=10)
-    ax.set_title(f"Predictability horizon vs update ratio ({hz['n_windows'].max()} windows; bar = min-max)",
-                 color=A.INK, fontsize=10, loc="left")
-    fig.tight_layout()
-    return A._save(fig, out), rho
 
 
 def cross_window(cfg: dict, names: list[str] | None = None, stats_path: Path | None = None,
@@ -148,6 +133,15 @@ def cross_window(cfg: dict, names: list[str] | None = None, stats_path: Path | N
         chars = A.stock_characteristics(st[st["day"].isin(days)] if "day" in st else st, _stock_entries(cfg))
     ce, mc, hz = cross_window_ce(metrics), cross_window_mcs(mcs), cross_window_horizon(mcs, chars)
     H = sorted(int(h) for h in metrics["horizon"].unique())
+    by_w = {w: with_pooled_dce(A.summary_by_stock(metrics[metrics["window"] == w], mcs[mcs["window"] == w], chars))
+            for w in dict.fromkeys(metrics["window"])}
+    med = median_by_stock(metrics, hz)
+    corr = [correlation_table(med, per_stock_targets(med, horizon_col="horizon_median"), "per_stock_median_windows")]
+    corr += [correlation_table(b, per_stock_targets(b), f"per_stock_{w}") for w, b in by_w.items()]
+    pooled_w = [w for w, b in by_w.items()
+                if "predictability_horizon_pooled" in b and b["predictability_horizon_pooled"].notna().any()]
+    corr += [correlation_table(by_w[w], pooled_targets(), f"pooled_{w}") for w in pooled_w]
+    corr = pd.concat(corr, ignore_index=True)
     files = []
     files += A.write_table(ce, tables / "cross_window_ce",
                            "CE improvement (%) over the benchmark across rolling windows")
@@ -155,13 +149,24 @@ def cross_window(cfg: dict, names: list[str] | None = None, stats_path: Path | N
                            "Share of windows with the benchmark excluded from the 99% MCS")
     files += A.write_table(hz, tables / "cross_window_horizon",
                            "Predictability horizon (99% MCS) per stock and window")
+    files += A.write_table(corr, tables / "cross_window_correlations",
+                           "Spearman / partial Spearman (control log n_events) correlations, per window, "
+                           "per-window medians and pooled model", float_fmt="%.4f")
     files.append(fig_ce_by_window(metrics, figs / "fig1_ce_improvement_by_window.png"))
     rho = (float("nan"),) * 2 + (0,)
     if "updates_per_price_change" in hz:
-        f, rho = fig_horizon_vs_ratio_windows(hz, H, figs / "fig3_horizon_vs_ratio_windows.png")
+        nw = int(hz["n_windows"].max())
+        panels = [A.horizon_panel(med, "horizon_median", f"Per-stock models: median of {nw} windows (bar = min-max)",
+                                  "horizon_min", "horizon_max")]
+        if pooled_w:
+            panels.append(A.horizon_panel(by_w[pooled_w[0]], "predictability_horizon_pooled",
+                                          f"Pooled model ({pooled_w[0]})", role_col="pooled_role"))
+        f, rhos = A.fig_horizon_vs_ratio(panels, H, figs / "fig3_horizon_vs_ratio_windows.png")
+        rho = rhos[0]
         files.append(f)
     res = {"git": git_hash(), "windows": used,
            "spearman_median_horizon_vs_updates_per_price_change": {"rho": rho[0], "p": rho[1], "n": rho[2]},
+           "correlations": corr.replace({np.nan: None}).to_dict("records"),
            "files": [str(f) for f in files]}
     write_json(res, tables / "cross_window.json")
     files.append(tables / "cross_window.json")
@@ -174,4 +179,4 @@ def cross_window(cfg: dict, names: list[str] | None = None, stats_path: Path | N
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, dest)
         log(f"copied to {exp / 'windows'}")
-    return {"ce": ce, "mcs": mc, "horizon": hz, **res}
+    return {"ce": ce, "mcs": mc, "horizon": hz, "median": med, "correlations_table": corr, **res}

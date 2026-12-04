@@ -15,12 +15,14 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from ..build import all_days
 from ..config import REPO_ROOT
 from ..runlog import git_hash, write_json
 from . import analysis as A
+from .correlations import stock_correlations
 from .mcs import mcs_columns, model_sets, stock_mcs
 from .metrics import align_stock, load_preds, stock_metrics
 
@@ -173,8 +175,18 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
         out.append(A.fig_pooled(metrics, cfg["pooled"]["rep"], figs / "fig4_pooled_vs_per_stock.png"))
     out.append(A.fig_horizon_per_stock(by_stock, H, figs / "fig2_predictability_horizon.png"))
     rho = (float("nan"),) * 2 + (0,)
+    corr = stock_correlations(by_stock)
+    out += A.write_table(corr, tables / "correlations",
+                         "Spearman and partial Spearman (control: log n_events) correlations of "
+                         "predictability with stock characteristics", float_fmt="%.4f")
     if "updates_per_price_change" in by_stock:
-        p, rho = A.fig_horizon_vs_ratio(by_stock, H, figs / "fig3_horizon_vs_update_ratio.png")
+        win = f" ({cfg['window']})" if cfg.get("window") else ""
+        panels = [A.horizon_panel(by_stock, "predictability_horizon", f"Per-stock models{win}")]
+        if "predictability_horizon_pooled" in by_stock and by_stock["predictability_horizon_pooled"].notna().any():
+            panels.append(A.horizon_panel(by_stock, "predictability_horizon_pooled", f"Pooled model{win}",
+                                          role_col="pooled_role"))
+        p, rhos = A.fig_horizon_vs_ratio(panels, H, figs / "fig3_horizon_vs_update_ratio.png")
+        rho = rhos[0]
         out.append(p)
     if (tables / "oop_metrics.parquet").exists():
         om = pd.read_parquet(tables / "oop_metrics.parquet")
@@ -192,7 +204,9 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
                              "and share of stocks in the 99% MCS")
         out.append(A.fig_tsfm(tm, figs / "fig5_tsfm_vs_deeplob.png"))
     res = {"git": git_hash(), "n_stocks": int(by_stock["stock"].nunique()),
+           "window": cfg.get("window"),
            "spearman_horizon_vs_updates_per_price_change": {"rho": rho[0], "p": rho[1], "n": rho[2]},
+           "correlations": corr.replace({np.nan: None}).to_dict("records"),
            "predictability_horizon": dict(zip(by_stock["stock"], by_stock["predictability_horizon"])),
            "predictability_horizon_pooled": (
                {s: {"horizon": h, "role": r} for s, h, r in zip(by_stock["stock"], by_stock["predictability_horizon_pooled"],

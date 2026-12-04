@@ -75,8 +75,11 @@ def test_cross_window(tmp_path):
     assert mc[("AAA", 1000)] == 0 and mc[("CCC", 10)] == 1
     hz = res["horizon"].set_index("stock")
     assert hz.loc["CCC", "horizon_W1"] == 300 and hz.loc["CCC", "horizon_median"] == 300
+    groups = set(res["correlations_table"]["group"])
+    assert groups == {"per_stock_median_windows", "per_stock_W1", "per_stock_W2"}
     out = tmp_path / "windows"
     for f in ("tables/cross_window_ce.csv", "tables/cross_window_mcs.tex", "tables/cross_window_horizon.csv",
-              "figures/fig1_ce_improvement_by_window.png", "figures/fig3_horizon_vs_ratio_windows.png"):
+              "figures/fig1_ce_improvement_by_window.png", "figures/fig3_horizon_vs_ratio_windows.png",
+              "tables/cross_window_correlations.csv"):
         assert (out / f).exists(), f
     assert (tmp_path / "export" / "full" / "windows" / "figures" / "fig1_ce_improvement_by_window.png").exists()

@@ -115,7 +115,7 @@ def test_end_to_end(tmp_path):
     assert out["spearman_horizon_vs_updates_per_price_change"]["rho"] == pytest.approx(1.0)
     t = tmp_path / "tables"
     for f in ["metrics.parquet", "mcs.parquet", "summary_by_stock.csv", "summary_by_stock.tex",
-              "summary_by_horizon.csv", "summary_by_horizon.tex", "analysis.json"]:
+              "summary_by_horizon.csv", "summary_by_horizon.tex", "analysis.json", "correlations.csv"]:
         assert (t / f).exists(), f
     for f in ["fig1_ce_improvement_vs_horizon.png", "fig2_predictability_horizon.png",
               "fig3_horizon_vs_update_ratio.png"]:
@@ -163,3 +163,18 @@ def test_predictability_horizon_is_contiguous():
     assert pp.loc["AAA", "predictability_horizon_pooled"] == 0              # AAA: excluded only at 20
     assert pp.loc["BBB", "predictability_horizon_pooled"] == 10
     assert A.pooled_horizons(pd.DataFrame(rows)[lambda d: d["set"] == "core"]).empty
+
+
+def test_partial_spearman():
+    from lobpred.eval.correlations import correlation_table, partial_spearman, spearman
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=400)
+    x, y = z + 0.1 * rng.normal(size=400), z + 0.1 * rng.normal(size=400)
+    assert spearman(x, y)[0] > 0.9
+    r, p, n = partial_spearman(x, y, z)          # all of the association runs through z
+    assert abs(r) < 0.15 and n == 400
+    y2 = y + 2 * x
+    assert partial_spearman(x, y2, z)[0] > 0.5 and partial_spearman(x, y2, z)[1] < 1e-6
+    df = pd.DataFrame({"updates_per_price_change": x, "n_events": np.exp(z), "h": y})
+    t = correlation_table(df, {"predictability_horizon": "h"}, "g").set_index("characteristic")
+    assert np.isnan(t.loc["n_events", "partial_rho"]) and t.loc["updates_per_price_change", "n"] == 400

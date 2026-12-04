@@ -322,29 +322,58 @@ def fig_horizon_per_stock(summary: pd.DataFrame, horizons, out: Path) -> Path:
     return _save(fig, out)
 
 
-def fig_horizon_vs_ratio(summary: pd.DataFrame, horizons, out: Path) -> tuple[Path, tuple]:
+ROLE_MARKERS = {"in-sample": ("o", "pooled, in-sample"), "held-out": ("D", "zero-shot, held-out")}
+
+
+def horizon_panel(df: pd.DataFrame, horizon_col: str, title: str, lo_col: str | None = None,
+                  hi_col: str | None = None, role_col: str | None = None) -> dict:
+    """One panel of figure 3: x = updates per price change, y = horizon (optional bars / roles)."""
+    keep = ["stock", "updates_per_price_change", horizon_col] + [c for c in (lo_col, hi_col, role_col) if c]
+    d = df[[c for c in keep if c in df]].dropna(subset=["updates_per_price_change", horizon_col])
+    return {"title": title, "df": d, "y": horizon_col, "lo": lo_col, "hi": hi_col, "role": role_col}
+
+
+def fig_horizon_vs_ratio(panels: list[dict], horizons, out: Path) -> tuple[Path, list[tuple]]:
+    """Predictability horizon vs updates per mid-price change, one panel per model group,
+    Spearman rho per panel. Bars (lo/hi) show a min-max range (e.g. over windows)."""
     plt = _plt()
-    s = summary.dropna(subset=["updates_per_price_change", "predictability_horizon"])
-    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
-    _style(ax)
     grid = [0] + list(horizons)
-    y = np.array([grid.index(h) if h in grid else 0 for h in s["predictability_horizon"]])
-    ax.scatter(s["updates_per_price_change"], y, s=48, color="#257de0", edgecolor="white",
-               linewidth=2, zorder=3)
-    for xi, yi, st in zip(s["updates_per_price_change"], y, s["stock"]):
-        ax.annotate(st, (xi, yi), xytext=(5, 4), textcoords="offset points", fontsize=8, color=INK)
-    rho = spearman(s["updates_per_price_change"], s["predictability_horizon"])
-    log_x_plain(ax)
-    ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
-    ax.text(0.02, 0.97, f"Spearman ρ = {rho[0]:.2f}  (p = {rho[1]:.3f}, n = {rho[2]})",
-            transform=ax.transAxes, va="top", fontsize=9, color=INK)
-    ax.set_xlabel("Order-book updates per mid-price change (mean over days)", color=INK,
-                  fontsize=10)
-    ax.set_ylabel("Predictability horizon h", color=INK, fontsize=10)
-    ax.set_title("Predictability horizon vs updates per mid-price change",
-                 color=INK, fontsize=11, loc="left")
+    pos = lambda v: np.interp(np.asarray(v, float), grid, range(len(grid)))   # noqa: E731
+    n = len(panels)
+    fig, axes = plt.subplots(1, n, figsize=(6.4 * n if n > 1 else 6.4, 4.0), dpi=200, squeeze=False,
+                             sharey=True)
+    rhos = []
+    for ax, p in zip(axes[0], panels):
+        _style(ax)
+        d = p["df"]
+        x, y = d["updates_per_price_change"], pos(d[p["y"]])
+        if p.get("lo") and p.get("hi") and len(d):
+            lo, hi = pos(d[p["lo"]]), pos(d[p["hi"]])
+            ax.errorbar(x, y, yerr=[y - lo, hi - y], fmt="none", ecolor="#257de0", elinewidth=1.5,
+                        capsize=3, alpha=0.6, zorder=2)
+        if p.get("role") and p["role"] in d:
+            for role, (mk, label) in ROLE_MARKERS.items():
+                m = (d[p["role"]] == role).to_numpy()
+                if m.any():
+                    ax.scatter(x[m], y[m], s=48, marker=mk, color="#f47230", edgecolor="white",
+                               linewidth=2, zorder=3, label=label)
+            ax.legend(frameon=False, fontsize=8, loc="lower right")
+        else:
+            ax.scatter(x, y, s=48, color="#257de0", edgecolor="white", linewidth=2, zorder=3)
+        for xi, yi, st in zip(x, y, d["stock"]):
+            ax.annotate(st, (xi, yi), xytext=(5, 4), textcoords="offset points", fontsize=8, color=INK)
+        rho = spearman(x, d[p["y"]])
+        rhos.append(rho)
+        if len(d):
+            log_x_plain(ax)
+        ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
+        ax.text(0.02, 0.97, f"Spearman ρ = {rho[0]:.2f}  (p = {rho[1]:.3f}, n = {rho[2]})",
+                transform=ax.transAxes, va="top", fontsize=9, color=INK)
+        ax.set_xlabel("Order-book updates per mid-price change (mean over days)", color=INK, fontsize=10)
+        ax.set_title(p["title"], color=INK, fontsize=10, loc="left")
+    axes[0][0].set_ylabel("Predictability horizon h", color=INK, fontsize=10)
     fig.tight_layout()
-    return _save(fig, out), rho
+    return _save(fig, out), rhos
 
 
 def log_x_plain(ax) -> None:
