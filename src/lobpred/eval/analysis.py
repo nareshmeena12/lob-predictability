@@ -48,7 +48,8 @@ def predictability_horizons(mcs: pd.DataFrame, level: int = 99) -> pd.DataFrame:
         excl = g.loc[~g[out_col].astype(bool), "horizon"]
         rows.append({"stock": stock, "predictability_horizon": int(excl.max()) if len(excl) else 0,
                      "n_horizons_predictable": int(len(excl)), "n_horizons_tested": int(len(g))})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["stock", "predictability_horizon", "n_horizons_predictable",
+                                       "n_horizons_tested"])
 
 
 def stock_characteristics(stats: pd.DataFrame, stocks: list[dict] | None = None) -> pd.DataFrame:
@@ -65,7 +66,8 @@ def stock_characteristics(stats: pd.DataFrame, stocks: list[dict] | None = None)
 
 def summary_by_stock(metrics: pd.DataFrame, mcs: pd.DataFrame, chars: pd.DataFrame | None,
                      horizons_show=(10, 100)) -> pd.DataFrame:
-    s = predictability_horizons(mcs)
+    s = pd.DataFrame({"stock": sorted(metrics["stock"].unique())}).merge(
+        predictability_horizons(mcs), on="stock", how="left")      # stocks without an MCS: NaN
     m = metrics[metrics["model"] != BENCH]
     for h in horizons_show:
         piv = m[m["horizon"] == h].pivot(index="stock", columns="model", values="ce_improvement_pct")
@@ -267,8 +269,8 @@ def fig_horizon_per_stock(summary: pd.DataFrame, horizons, out: Path) -> Path:
     pos = [grid.index(h) if h in grid else 0 for h in s["predictability_horizon"]]
     ax.bar(range(len(s)), pos, width=0.6, color="#257de0", edgecolor="white", linewidth=2)
     for i, (p, h) in enumerate(zip(pos, s["predictability_horizon"])):
-        ax.text(i, p + 0.1, str(int(h)) if h else "none", ha="center", va="bottom",
-                fontsize=8, color=INK)
+        txt = "n/a" if pd.isna(h) else (str(int(h)) if h else "none")   # n/a: no MCS for the stock
+        ax.text(i, p + 0.1, txt, ha="center", va="bottom", fontsize=8, color=INK)
     ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
     ax.set_ylim(0, len(grid) - 0.3)
     ax.set_xticks(range(len(s)), labels, fontsize=8)
@@ -281,7 +283,7 @@ def fig_horizon_per_stock(summary: pd.DataFrame, horizons, out: Path) -> Path:
 
 def fig_horizon_vs_ratio(summary: pd.DataFrame, horizons, out: Path) -> tuple[Path, tuple]:
     plt = _plt()
-    s = summary.dropna(subset=["updates_per_price_change"])
+    s = summary.dropna(subset=["updates_per_price_change", "predictability_horizon"])
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
     _style(ax)
     grid = [0] + list(horizons)

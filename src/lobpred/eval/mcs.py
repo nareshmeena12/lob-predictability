@@ -70,6 +70,13 @@ def run_mcs(losses: np.ndarray, models: list[str], levels=(0.95, 0.99), reps: in
 CORE = ("deepLOB", "deepOF", "deepVOL")
 
 
+def mcs_columns(levels=(0.95, 0.99)) -> list[str]:
+    """Column order of the MCS table (also used to write an empty table)."""
+    return (["stock", "set", "horizon", "model", "pvalue", "mean_loss", "n_events", "n_obs",
+             "aggregate", "block_length", "block_events", "reps"]
+            + [f"in_mcs_{round(lv * 100)}" for lv in levels])
+
+
 def model_sets(models: list[str]) -> dict[str, list[str]]:
     """'core' = benchmark + per-stock representations (Phase 1 definition of predictability);
     'all' = every model, incl. pooled / zero-shot / fine-tuned (only if there are extras)."""

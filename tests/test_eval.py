@@ -124,3 +124,19 @@ def test_end_to_end(tmp_path):
     bh = pd.read_csv(t / "summary_by_horizon.csv")
     assert bh.set_index("horizon").loc[10, "n_stocks_predictable"] == 2
     assert "\\begin{tabular}" in (t / "summary_by_stock.tex").read_text(encoding="utf-8")
+
+
+def test_stock_without_mcs_kept_and_plotted(tmp_path):
+    from lobpred.eval.mcs import mcs_columns
+    metrics = pd.DataFrame([{"stock": s, "model": m, "horizon": h, "n": 10, "ce": 1.0,
+                             "accuracy": 0.4, "macro_f1": 0.3, "ce_improvement_pct": 1.0}
+                            for s in ("AAA", "BBB") for m in ("benchmark", "deepLOB") for h in H])
+    mcs = pd.DataFrame([{"stock": "AAA", "set": "core", "horizon": h, "model": BENCH, "in_mcs_99": h > 30}
+                        for h in H])
+    s = A.summary_by_stock(metrics, mcs, None)
+    assert s.set_index("stock").loc["AAA", "predictability_horizon"] == 30
+    assert pd.isna(s.set_index("stock").loc["BBB", "predictability_horizon"])
+    A.fig_horizon_per_stock(s, list(H), tmp_path / "f2.png")
+    assert (tmp_path / "f2.png").exists()
+    empty = A.predictability_horizons(pd.DataFrame(columns=mcs_columns()))
+    assert list(empty.columns)[0] == "stock" and empty.empty

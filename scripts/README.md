@@ -12,6 +12,7 @@
 | `train_pooled.py` | Phase 2 | GPU (pooled model on 15 stocks → zero-shot / in-sample predictions → fine-tune the 5 held-out stocks) |
 | `run_tsfm.py` | Phase 2 | GPU (zero-shot Chronos-2 variants, Fluxion-Tide plug-in; needs the per-stock deepLOB runs) |
 | `run_oop.py` | Phase 2 (optional) | GPU (trained per-stock models on 2019-12-30 / 2020-01-30; books via `build_books.py --days ... --allow-missing`) |
+| `preflight.py` | Phase 2 | GPU, ≤ 20 min (`slurm/preflight.sbatch`): every stage once on one stock with real books, PASS/FAIL table, samples/s, peak GPU memory |
 | `evaluate.py` | M7 | CPU, a few minutes (metrics + 99%/95% MCS per stock × horizon → `tables/metrics.parquet`, `mcs.parquet`) |
 | `analyse.py` | M8 | CPU (predictability horizons, 3 figures, `summary_by_*.{csv,tex}`; copies to `runtime.export_root`) |
 

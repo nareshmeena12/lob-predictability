@@ -21,7 +21,7 @@ from ..build import all_days
 from ..config import REPO_ROOT
 from ..runlog import git_hash, write_json
 from . import analysis as A
-from .mcs import stock_mcs
+from .mcs import mcs_columns, stock_mcs
 from .metrics import align_stock, load_preds, stock_metrics
 
 
@@ -96,7 +96,9 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
             aligned = align_stock({r: load_preds(p) for r, p in files.items()})
             m = pd.DataFrame(stock_metrics(stock, aligned))
             c = pd.DataFrame(stock_mcs(stock, aligned, levels, reps, aggregate, block_size,
-                                       seed=cfg["train"]["seed"]))
+                                       seed=cfg["train"]["seed"]), columns=mcs_columns(levels))
+            if c.empty:
+                log(f"{stock}: too few test events for an MCS with {aggregate}-event blocks")
             m.to_parquet(fm)
             c.to_parquet(fc)
             bl = sorted(c["block_length"].unique()) if len(c) else []
