@@ -20,6 +20,18 @@ TICK = 100  # $0.01 in ITCH units
 
 def stock_day_stats(snap: dict[str, np.ndarray], msgs: dict[str, np.ndarray],
                     session: tuple[int, int]) -> dict[str, float]:
+    """Book characteristics (`book_stats`) + traded volume from the ITCH messages."""
+    out = book_stats(snap, session)
+    tts, _, tsh, hidden = trades(msgs)
+    in_s = (tts >= session[0]) & (tts < session[1])
+    out["volume_displayed"] = int(tsh[in_s & ~hidden].sum())
+    out["volume_hidden"] = int(tsh[in_s & hidden].sum())
+    out["volume"] = out["volume_displayed"] + out["volume_hidden"]
+    return out
+
+
+def book_stats(snap: dict[str, np.ndarray], session: tuple[int, int]) -> dict[str, float]:
+    """Characteristics from the preprocessed session snapshots alone (ITCH and Databento)."""
     ts = snap["ts_ns"]
     a1, b1 = snap["ask_p"][:, 0], snap["bid_p"][:, 0]
     both = (a1 > 0) & (b1 > 0)
@@ -43,12 +55,6 @@ def stock_day_stats(snap: dict[str, np.ndarray], msgs: dict[str, np.ndarray],
     else:
         out.update(spread_mean_ticks=np.nan, spread_median_ticks=np.nan,
                    share_time_spread_1tick=np.nan, mean_mid=np.nan, relative_tick=np.nan)
-
-    tts, _, tsh, hidden = trades(msgs)
-    in_s = (tts >= session[0]) & (tts < session[1])
-    out["volume_displayed"] = int(tsh[in_s & ~hidden].sum())
-    out["volume_hidden"] = int(tsh[in_s & hidden].sum())
-    out["volume"] = out["volume_displayed"] + out["volume_hidden"]
 
     if n:
         bq, aq = snap["bid_q"].astype(np.int64), snap["ask_q"].astype(np.int64)

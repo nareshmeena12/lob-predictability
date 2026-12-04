@@ -86,3 +86,99 @@ def test_fetch_plan_and_partial_refetch(tmp_path, monkeypatch):
     failed = fetch_all(tmp_path, todo, C, workers=2, log=lambda m: None)
     assert failed == [] and part.read_bytes() == b"data" and not tmp_marker(part).exists()
     assert calls[-1] == ("AAA", "2025-12-01", "2026-01-01")
+
+
+# ------------------------------------------------------------------ B3 conversion
+def utc(s):
+    return np.datetime64(s, "ns").astype(np.int64)
+
+
+def test_utc_to_et_across_dst():
+    from lobpred.databento.convert import utc_to_et
+    H = 3600 * 10**9
+    ts = np.array([utc("2025-10-31T13:30"), utc("2025-11-03T14:30"),        # EDT, then EST after 11-02
+                   utc("2026-03-06T14:30"), utc("2026-03-09T13:30"),        # EST, then EDT after 03-08
+                   utc("2026-03-08T06:59:59"), utc("2026-03-08T07:00"),    # 01:59:59 EST -> 03:00 EDT
+                   utc("2025-11-02T05:30"), utc("2025-11-02T06:30"),       # 01:30 EDT, 01:30 EST
+                   utc("2025-12-09T04:30")])                               # 23:30 ET on the previous day
+    day, tod = utc_to_et(ts)
+    assert [str(d) for d in day[:4]] == ["2025-10-31", "2025-11-03", "2026-03-06", "2026-03-09"]
+    assert np.all(tod[:4] == int(9.5 * H))
+    assert tod[4] == 2 * H - 10**9 and tod[5] == 3 * H
+    assert tod[6] == tod[7] == int(1.5 * H)
+    assert str(day[8]) == "2025-12-08" and tod[8] == int(23.5 * H)
+
+
+def mbp(rows):
+    """rows: dicts with ts (UTC str), action, side, flags, price, size, bid/ask levels as lists of (px $, sz)."""
+    import databento_dbn as d
+    dt = np.dtype([(n, t) for n, t in d.MBP10Msg._dtypes])
+    a = np.zeros(len(rows), dt)
+    for i, r in enumerate(rows):
+        a["ts_event"][i] = utc(r["ts"])
+        a["action"][i], a["side"][i] = r.get("action", b"A"), r.get("side", b"B")
+        a["flags"][i] = r.get("flags", 128)
+        a["price"][i] = int(round(r.get("price", 100.0) * 1e9))
+        a["size"][i] = r.get("size", 1)
+        for side in ("bid", "ask"):
+            lv = r.get(side, [])
+            for j in range(10):
+                px, sz = lv[j] if j < len(lv) else (None, 0)
+                a[f"{side}_px_{j:02d}"][i] = np.iinfo(np.int64).max if px is None else int(round(px * 1e9))
+                a[f"{side}_sz_{j:02d}"][i] = sz
+    return a
+
+
+BOOK = {"bid": [(99.99, 100), (99.98, 50)], "ask": [(100.01, 80)]}
+
+
+def test_records_to_events_packets_and_trades():
+    from lobpred.databento.convert import records_to_events
+    t = "2025-12-08T15:00:00"
+    rec = mbp([
+        {"ts": t, **BOOK},                                                       # first state: event
+        {"ts": "2025-12-08T15:00:01", "action": b"T", "side": b"A", **BOOK},     # trade, book unchanged
+        {"ts": "2025-12-08T15:00:02", "flags": 0, "bid": [(99.99, 40)], "ask": BOOK["ask"]},  # mid-packet
+        {"ts": "2025-12-08T15:00:02", "action": b"C", "bid": [(99.99, 40), (99.98, 50)], "ask": BOOK["ask"]},
+        {"ts": "2025-12-08T15:00:03", "action": b"M", "side": b"A", "bid": [(99.99, 40), (99.98, 50)],
+         "ask": [(100.02, 80)], "price": 100.02},
+    ])
+    ev, prev, tr = records_to_events(rec, None)
+    assert ev["book"].shape == (3, 40) and list(ev["etype"]) == [1, 3, 5] and list(ev["eside"]) == [1, 1, -1]
+    assert ev["book"][0, 0] == 1_000_100 and ev["book"][0, 20] == 999_900 and ev["book"][0, 21] == 999_800
+    assert ev["book"][0, 1] == 0 and ev["book"][0, 10] == 80             # empty ask level 2 -> 0
+    assert ev["book"][1, 30] == 40 and ev["eprice"][2] == 1_000_200
+    assert tr["size"].tolist() == [1]
+    # chunk boundary: the next chunk starting with an unchanged state emits nothing
+    ev2, _, _ = records_to_events(rec[-1:], prev)
+    assert ev2["book"].shape[0] == 0
+
+
+def test_convert_month_end_to_end(tmp_path):
+    from lobpred.databento.convert import aggregate, convert_month
+    from lobpred.features.dataset import load_day
+    rows = []
+    for day, n in (("2025-12-08", 400), ("2025-12-09", 300)):        # 15:00 UTC = 10:00 EST
+        for k in range(n):
+            ts = np.datetime64(f"{day}T15:00:00") + np.timedelta64(k * 10, "s")
+            rows.append({"ts": str(ts), "bid": [(99.99, 100 + k % 7)], "ask": [(100.01, 80 + k % 5)]})
+        rows.append({"ts": f"{day}T13:00:00", "bid": [(99.0, 1)], "ask": [(99.5, 1)]})   # 08:00: pre-session
+    rows.sort(key=lambda r: r["ts"])
+    rec = mbp(rows)
+    chunks = [rec[:250], rec[250:500], rec[500:]]                         # days straddle chunks
+    job = {"symbol": "AAA", "month": "2025-12", "raw": tmp_path / "x.dbn.zst", "books": tmp_path / "books",
+           "meta": tmp_path / "meta", "session": {"start": "09:40", "end": "15:50", "half_day_end": "12:50"},
+           "half_days": [], "halt_gap_s": 300}
+    res = convert_month(job, reader=lambda p: iter(chunks))
+    assert res["days"] == ["2025-12-08", "2025-12-09"] and res["n_records"] == len(rows)
+    b = load_day(tmp_path / "books", "AAA", "2025-12-08", (9 * 3600 * 10**9 + 40 * 60 * 10**9, 15 * 3600 * 10**9 + 50 * 60 * 10**9), 10)
+    assert b["ts_ns"].size > 300 and b["ts_ns"][0] >= 10 * 3600 * 10**9 and b["bid_p"][0, 0] == 999_900
+    agg = aggregate(tmp_path / "meta")
+    st = agg["stats"].set_index("day")
+    assert {"updates_per_price_change", "spread_mean_ticks", "share_time_spread_1tick", "relative_tick",
+            "n_events"} <= set(st.columns)
+    assert st.loc["2025-12-08", "spread_mean_ticks"] == pytest.approx(2.0)
+    v = agg["validation"].set_index("day")
+    # events only 10:00-11:07 / 10:00-10:50 then nothing until 15:50: a long gap -> halted
+    assert v["halted"].all() and v["max_gap_s"].min() > 300
+    assert convert_month(job, reader=lambda p: (_ for _ in ()).throw(AssertionError("reread"))) == res
