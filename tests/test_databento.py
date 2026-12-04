@@ -227,3 +227,35 @@ def test_databento_config():
     w2, w5 = load_config("configs/databento.yaml", window="W2"), load_config("configs/databento.yaml", window="W5")
     assert not w2["pooled"]["enabled"] and not w2["tsfm"]["enabled"]
     assert w5["pooled"]["enabled"] and w5["tsfm"]["enabled"] and w5["paths"]["runs"].parent.name == "W5"
+
+
+# ------------------------------------------------------------------ B6 comparison
+def test_compare_studies(tmp_path):
+    import pandas as pd
+    from lobpred.eval.compare import fig_compare, merge_studies
+    H = [10, 20, 30, 50, 100, 200, 300, 500, 1000]
+    s = ["AAA", "BBB", "CCC", "DDD"]
+    itch = pd.DataFrame({"stock": s, "horizon_median": [0, 20, 100, 300], "horizon_min": [0, 10, 50, 200],
+                         "horizon_max": [10, 30, 200, 500], **{f"dCE%_{r}_h10": [0.1, 1, 3, 8] for r in
+                                                             ("deepLOB", "deepOF", "deepVOL")}})
+    dbn = itch.assign(horizon_median=[10, 30, 50, 500]).iloc[1:].copy()
+    dbn.loc[:, "stock"] = ["BBB", "CCC", "EEE"]
+    m = merge_studies(itch, dbn)
+    assert m["stock"].tolist() == ["BBB", "CCC"] and "itch_horizon_median" in m and "dbn_dCE%_deepOF_h10" in m
+    out, rho = fig_compare(merge_studies(itch, itch.assign(horizon_median=[10, 30, 50, 500])), H,
+                           tmp_path / "f.png")
+    assert out.stat().st_size > 10_000 and rho["horizon"][0] == pytest.approx(1.0)
+
+
+def test_budget_estimate():
+    import pandas as pd
+    from lobpred.databento.budget import DEFAULTS, estimate
+    st = pd.DataFrame({"symbol": ["A"] * 3 + ["B"] * 3, "day": ["d1", "d2", "d3"] * 2,
+                       "n_events": [1_000_000] * 3 + [100_000] * 3})
+    w = {"W1": {"train": ["d1"], "val": ["d2"], "test": ["d3"]}}
+    m = {**DEFAULTS, "samples_per_s": 1000.0, "epochs": 10.0, "predict_events_per_s": 1e5, "forecasts_per_s": 10.0}
+    df = estimate(st, w, 3, 10, 10, m, jobs_per_gpu=3, n_tsfm_variants=2, n_origins=2000).set_index("symbol")
+    # A: (1e6/10 + 1e6/10) * 10 epochs / 1000 + 1e6 / 1e5 = 2010 s
+    assert df.loc["A", "run_hours"] == pytest.approx(2010 / 3600)
+    assert df.loc["A", "gpu_hours"] == pytest.approx(2010 / 3600)            # 3 reps / 3 per GPU
+    assert df.loc["tsfm", "gpu_hours"] == pytest.approx(2 * 2 * 2 * 2000 / 10 / 3600)

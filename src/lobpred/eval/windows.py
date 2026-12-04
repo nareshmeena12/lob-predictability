@@ -149,6 +149,9 @@ def cross_window(cfg: dict, names: list[str] | None = None, stats_path: Path | N
                            "Share of windows with the benchmark excluded from the 99% MCS")
     files += A.write_table(hz, tables / "cross_window_horizon",
                            "Predictability horizon (99% MCS) per stock and window")
+    files += A.write_table(med, tables / "cross_window_median",
+                           "Per stock: predictability horizon median / min / max over windows and median dCE% "
+                           "per representation at h = 10, 50, 100")
     files += A.write_table(corr, tables / "cross_window_correlations",
                            "Spearman / partial Spearman (control log n_events) correlations, per window, "
                            "per-window medians and pooled model", float_fmt="%.4f")

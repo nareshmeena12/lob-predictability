@@ -53,6 +53,8 @@ def main(argv=None) -> int:
         return 0 if s.get("epochs") else 1
     if args.stage in ("all", "finetune") and hold:
         extra = [x for kv in args.set for x in ("--set", kv)]
+        if args.window:                             # fine-tuning runs in the same window
+            extra += ["--window", args.window]
         for flag, v in (("--max-epochs", args.max_epochs), ("--max-rows-per-day", args.max_rows_per_day),
                         ("--max-batches", args.max_batches), ("--device", args.device)):
             if v is not None:
