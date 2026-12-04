@@ -39,6 +39,7 @@ Each milestone ends with a check that must pass before the next one starts.
 | Pooled model (15 stocks, GPUs 0–2) + 5 fine-tunes, in parallel with Chronos-2 (20 stocks × 2 variants × 2,000 origins, GPU 3) | ~0.5–1 |
 | Optional 2019 check: build 2 days + inference (`RUN_2019=1`) | ~0.5 |
 | Evaluation + analysis | ~0.2 |
+| Optional rolling windows W2 + W3 (3 + 2 training days: ~1.25× the W1 training) | ~2.5–5 |
 | Reruns / debugging buffer | ~1 |
 | **Total** | **~5–8** |
 
@@ -71,6 +72,7 @@ usually with shorter queue waits; up to 6 GPUs run at once in the training phase
 | Pooled cross-stock model (deepOF), 15 train / 5 held-out stocks; zero-shot and ≤ 5-epoch fine-tuning; included in the MCS ('all' set) | `pooled.*` | `scripts/train_pooled.py` (`RUN_POOLED`) | `runs/pooled`, `runs/finetune`, fig4 |
 | Chronos-2 zero-shot (mid; mid + covariates), Fluxion-Tide plug-in | `tsfm.*` | `scripts/run_tsfm.py` (`RUN_TSFM`) | `runs/tsfm`, `tsfm_metrics/mcs`, `summary_tsfm`, fig5 |
 | 2019-12-30 / 2020-01-30 out-of-period inference | `oop.*` | `scripts/run_oop.py` (`RUN_2019`) | `runs/oop`, `oop_metrics`, `summary_oop` |
+| Rolling windows W2, W3 (DEVIATIONS #19) | `windows:` in `full.yaml`, `--window` | `launch --window`, `WINDOWS="W2 W3"` in `run_all.sh` / shared jobs, `scripts/cross_window.py` | `results/full/<window>/`, `results/full/windows/` (cross_window_*, fig1/fig3 per window) |
 | Preflight of all stages on one stock | — | `slurm/preflight.sbatch` | `results/<plan>/preflight/preflight.json` |
 
 Not done: 30+ stocks.

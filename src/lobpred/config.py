@@ -4,6 +4,12 @@ Experiment files (`configs/full.yaml`, the default, and `configs/mini.yaml`) sta
 `extends: default.yaml` and override only what differs. Dicts merge recursively; lists
 and scalars replace.
 
+Rolling windows (`windows:` in the experiment file, `--window W2`): a window replaces the
+train/val/test days and moves the per-run results (runs, tables, figures) to
+`<plan results>/<window>/`. A window with `subdir: null` (W1) is the plan itself. Phase 2
+stages (pooled, TSFM, out-of-period) stay on the plan's own days: they are switched off in
+any other window.
+
 Paths in `paths:` are resolved to absolute `pathlib.Path`s so callers never
 depend on the current working directory: data paths (raw, books, meta) go under
 `data_root` (falls back to `root`); result paths under `results_root`.
@@ -71,10 +77,39 @@ def _resolve_root(value: str) -> Path:
     return (REPO_ROOT / p).resolve()
 
 
+WINDOW_KEYS = ("runs", "tables", "figures")
+
+
+def apply_window(cfg: dict[str, Any], name: str | None) -> dict[str, Any]:
+    """Switch a loaded config (paths resolved) to rolling window `name` in place; returns it."""
+    cfg.setdefault("window", None)
+    cfg.setdefault("window_dir", None)
+    if not name:
+        return cfg
+    if cfg.get("window"):
+        raise ValueError(f"config already in window {cfg['window']!r}")
+    wins = cfg.get("windows") or {}
+    if name not in wins:
+        raise KeyError(f"window {name!r} not in {sorted(wins)} ({cfg.get('config_file')})")
+    w = wins[name]
+    cfg["data"]["days"] = {s: list(w[s]) for s in ("train", "val", "test")}
+    sub = w.get("subdir", name)
+    cfg["window"], cfg["window_dir"] = name, sub
+    if sub:
+        for k in WINDOW_KEYS:
+            p = Path(cfg["paths"][k])
+            cfg["paths"][k] = p.parent / sub / p.name
+        for stage in ("pooled", "tsfm", "oop"):
+            if isinstance(cfg.get(stage), dict):
+                cfg[stage]["enabled"] = False
+    return cfg
+
+
 def load_config(
     path: str | Path = DEFAULT_CONFIG,
     runtime: str = "local",
     overrides: dict[str, Any] | None = None,
+    window: str | None = None,
 ) -> dict[str, Any]:
     """Load the YAML config for one runtime.
 
@@ -102,7 +137,7 @@ def load_config(
         k: (data_root if k in DATA_KEYS else results_root) / v
         for k, v in cfg["paths"].items()
     }
-    return cfg
+    return apply_window(cfg, window)
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:
@@ -111,6 +146,8 @@ def add_config_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runtime", choices=RUNTIMES, default="local")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                         help="override a config value, e.g. --set train.max_epochs=1 (YAML-parsed)")
+    parser.add_argument("--window", default=None,
+                        help="rolling window from `windows:` (e.g. W2): its days, results in <plan>/<window>/")
 
 
 def config_from_args(args: argparse.Namespace) -> dict[str, Any]:
@@ -120,4 +157,5 @@ def config_from_args(args: argparse.Namespace) -> dict[str, Any]:
         if not sep:
             raise ValueError(f"--set expects KEY=VALUE, got {item!r}")
         overrides[key] = yaml.safe_load(val)
-    return load_config(args.config, runtime=args.runtime, overrides=overrides)
+    return load_config(args.config, runtime=args.runtime, overrides=overrides,
+                       window=getattr(args, "window", None))

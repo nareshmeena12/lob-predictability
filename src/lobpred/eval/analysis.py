@@ -136,14 +136,12 @@ def _plt():
     return plt
 
 
-def fig_ce_improvement(metrics: pd.DataFrame, out: Path) -> Path:
-    plt = _plt()
+def draw_ce_improvement(ax, metrics: pd.DataFrame, title: str, legend: bool = True) -> None:
+    """Median (line) and IQR (band) across stocks of the CE improvement per rep, on `ax`."""
     m = metrics[metrics["model"].isin(REP_ORDER)]
-    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
     _style(ax)
     H = sorted(m["horizon"].unique())
-    reps = [r for r in REP_ORDER if r in set(m["model"])]
-    for r in reps:
+    for r in [r for r in REP_ORDER if r in set(m["model"])]:
         g = m[m["model"] == r].groupby("horizon")["ce_improvement_pct"]
         q = g.quantile([0.25, 0.5, 0.75]).unstack().reindex(H)
         c = REP_COLORS[r]
@@ -155,10 +153,16 @@ def fig_ce_improvement(metrics: pd.DataFrame, out: Path) -> Path:
     ax.set_xticks(H, [str(h) for h in H])
     ax.minorticks_off()
     ax.set_xlabel("Horizon h (order-book events)", color=INK, fontsize=10)
+    ax.set_title(title, color=INK, fontsize=11, loc="left")
+    if legend:
+        ax.legend(frameon=False, fontsize=9, loc="upper right")
+
+
+def fig_ce_improvement(metrics: pd.DataFrame, out: Path) -> Path:
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
+    draw_ce_improvement(ax, metrics, "Cross-entropy improvement vs horizon (median, IQR across stocks)")
     ax.set_ylabel("Test CE improvement over benchmark (%)", color=INK, fontsize=10)
-    ax.set_title("Cross-entropy improvement vs horizon (median, IQR across stocks)",
-                 color=INK, fontsize=11, loc="left")
-    ax.legend(frameon=False, fontsize=9, loc="upper right")
     fig.tight_layout()
     return _save(fig, out)
 
@@ -293,11 +297,7 @@ def fig_horizon_vs_ratio(summary: pd.DataFrame, horizons, out: Path) -> tuple[Pa
     for xi, yi, st in zip(s["updates_per_price_change"], y, s["stock"]):
         ax.annotate(st, (xi, yi), xytext=(5, 4), textcoords="offset points", fontsize=8, color=INK)
     rho = spearman(s["updates_per_price_change"], s["predictability_horizon"])
-    ax.set_xscale("log")
-    from matplotlib.ticker import LogLocator, ScalarFormatter
-    ax.xaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
-    ax.xaxis.set_major_formatter(ScalarFormatter())
-    ax.xaxis.set_minor_formatter(plt.NullFormatter())
+    log_x_plain(ax)
     ax.set_yticks(range(len(grid)), ["none"] + [str(h) for h in horizons])
     ax.text(0.02, 0.97, f"Spearman ρ = {rho[0]:.2f}  (p = {rho[1]:.3f}, n = {rho[2]})",
             transform=ax.transAxes, va="top", fontsize=9, color=INK)
@@ -308,6 +308,15 @@ def fig_horizon_vs_ratio(summary: pd.DataFrame, horizons, out: Path) -> tuple[Pa
                  color=INK, fontsize=11, loc="left")
     fig.tight_layout()
     return _save(fig, out), rho
+
+
+def log_x_plain(ax) -> None:
+    """Log x-axis with plain-number ticks at 1, 2, 5 x 10^k."""
+    from matplotlib.ticker import LogLocator, NullFormatter, ScalarFormatter
+    ax.set_xscale("log")
+    ax.xaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+    ax.xaxis.set_major_formatter(ScalarFormatter())
+    ax.xaxis.set_minor_formatter(NullFormatter())
 
 
 def _save(fig, out: Path) -> Path:

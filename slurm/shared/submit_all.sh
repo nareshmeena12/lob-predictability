@@ -9,7 +9,7 @@
 # preflight FAIL). Knobs (environment):
 #   CONFIG=configs/full.yaml  NSHARDS=2  RUN_POOLED=1  RUN_TSFM=1  RUN_2019=0
 #   SKIP_BUILD=0  SKIP_PREFLIGHT=0   (1 = already done; the chain starts after it)
-#   JOBS_PER_GPU, MAX_DAY_PROCS, WORKERS, TRAIN_EXTRA are passed through to the jobs.
+#   JOBS_PER_GPU, MAX_DAY_PROCS, WORKERS, TRAIN_EXTRA, WINDOWS ("W2 W3") are passed through to the jobs.
 # After a timeout or failure: fix/resubmit the failed job by hand, then rerun this script
 # with SKIP_BUILD=1 SKIP_PREFLIGHT=1 -- finished runs and stages are skipped.
 set -euo pipefail

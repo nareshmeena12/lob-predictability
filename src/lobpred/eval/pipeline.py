@@ -119,6 +119,15 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
     return {"metrics": metrics, "mcs": mcs}
 
 
+def export_dir(cfg: dict) -> Path | None:
+    """export_root/<plan>[/<window>] (None without an export root)."""
+    exp = cfg["runtime"].get("export_root")
+    if not exp:
+        return None
+    d = Path(exp) / cfg.get("plan", "base")
+    return d / cfg["window_dir"] if cfg.get("window_dir") else d
+
+
 def _stock_entries(cfg: dict) -> list[dict]:
     import yaml
     f = REPO_ROOT / cfg["data"]["stocks_file"]
@@ -187,8 +196,8 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
         for f in out + [tables / f"{p}{n}" for p in ("", "tsfm_", "oop_")
                         for n in ("metrics.csv", "mcs.csv", "evaluate.json")]:
             if f.exists():
-                dest = Path(exp) / cfg.get("plan", "base") / f.parent.name / f.name
+                dest = export_dir(cfg) / f.parent.name / f.name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dest)
-        log(f"copied tables and figures to {Path(exp) / cfg.get('plan', 'base')}")
+        log(f"copied tables and figures to {export_dir(cfg)}")
     return {"by_stock": by_stock, "by_horizon": by_h, **res}

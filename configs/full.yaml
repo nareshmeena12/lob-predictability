@@ -16,6 +16,12 @@ data:
   stocks_file: configs/stocks_full.yaml
   n_stocks: 20
 
+windows:                        # rolling windows on the same 6 books (DEVIATIONS #19); --window W2
+  W1: {train: ["2025-11-28", "2025-12-08", "2025-12-09", "2025-12-10"], val: ["2025-12-11"],
+       test: ["2025-12-12"], subdir: null}     # = data.days above; results/full/{runs,tables,figures}
+  W2: {train: ["2025-11-28", "2025-12-08", "2025-12-09"], val: ["2025-12-10"], test: ["2025-12-11"]}
+  W3: {train: ["2025-11-28", "2025-12-08"], val: ["2025-12-09"], test: ["2025-12-10"]}
+
 selection:
   per_decile: 2                 # low- and high-price stock in every decile
 

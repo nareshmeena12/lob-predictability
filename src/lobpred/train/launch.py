@@ -19,6 +19,7 @@ run whose lock is fresh is skipped, a lock older than `lock_stale_s` (dead job) 
     python -m lobpred.train.launch --runtime perlmutter --gpus auto --jobs-per-gpu 3 --cpus 64
     python -m lobpred.train.launch --runtime perlmutter --gpus auto --shard 0/2 --cpus 32
     python -m lobpred.train.launch --runtime colab --jobs 6
+    python -m lobpred.train.launch --runtime perlmutter --gpus auto --window W2   # rolling window
 """
 
 from __future__ import annotations
@@ -280,6 +281,9 @@ def main(argv=None) -> int:
     cfg = config_from_args(args)
     if args.set:
         args.extra = [x for kv in args.set for x in ("--set", kv)] + list(args.extra)
+    if args.window:                              # every run trains on the window's days
+        args.extra = ["--window", args.window] + list(args.extra)
+        print(f"window {args.window}: days {cfg['data']['days']}, runs in {cfg['paths']['runs']}", flush=True)
     sizes = train_sizes(cfg)
     runs = order_runs(run_list(cfg, args.stocks, args.reps), sizes)
     shard = parse_shard(args.shard)

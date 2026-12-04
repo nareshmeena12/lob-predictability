@@ -71,6 +71,7 @@ Stage switches for `train.sbatch` and `train_interactive.sh` (pass them with `--
 | `RUN_TSFM` | 1 | Chronos-2 mid-only and with covariates, 2,000 origins per stock, on the last GPU in parallel with pooled (needs `tsfm.enabled`) |
 | `RUN_2019` | 0 | 1 = build the 2019-12-30 / 2020-01-30 books for the 20 symbols, then run per-stock inference |
 | `JOBS_PER_GPU`, `TRAIN_EXTRA`, `CONFIG` | 3, –, full | as before |
+| `WINDOWS` | – | `"W2 W3"`: also per-stock training + evaluation on the rolling windows (`results/<plan>/<window>/`), then `scripts/cross_window.py` (`results/<plan>/windows/`). About 1.25× more training than W1 alone; resubmit to continue |
 
 **Mini plan** (fallback). Phase 2 stages are off in `mini.yaml`, so they skip themselves:
 ```bash
@@ -107,6 +108,8 @@ build -> preflight -> [train 0/2, train 1/2, pooled, tsfm] -> (oop) -> eval
 | tsfm | `tsfm.sbatch` | 1 | 32 | 4 h | Chronos-2 (+ Fluxion-Tide); labels are rebuilt from the books, so no trained run is needed |
 | oop | `oop.sbatch` | 2 | 64 | 3 h | only with `RUN_2019=1`; after the training shards |
 | eval | `eval.sbatch` | 1 | 32 | 2 h | evaluate (main/tsfm/oop) + analyse + export |
+
+Rolling windows: `WINDOWS="W2 W3" bash slurm/shared/submit_all.sh` makes each training shard also train its share of W2 and W3, and makes `eval` add the per-window tables and the cross-window summary. With windows, use `NSHARDS=4`, or resubmit a shard after it times out: finished runs are skipped.
 
 Knobs (environment variables for `submit_all.sh`): `CONFIG`, `NSHARDS` (2), `RUN_POOLED`/`RUN_TSFM` (1; forced to 0 if disabled in the config), `RUN_2019` (0), `SKIP_BUILD`, `SKIP_PREFLIGHT`, plus `MAX_DAY_PROCS`, `WORKERS`, `JOBS_PER_GPU` passed through to the jobs.
 

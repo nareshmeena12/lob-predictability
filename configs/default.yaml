@@ -29,6 +29,7 @@ data:
   session: {start: "09:40", end: "15:50", half_day_end: "12:50"}   # ET; paper App. A.3: 9:30-16:00 minus first/last 10 min
   rth: {start: "09:30", end: "16:00", half_day_end: "13:00"}       # census trades / OHLC
   half_days: ["2025-11-28"]
+# windows: {W2: {train: [...], val: [...], test: [...]}}   rolling windows (see config.py), per plan
   stocks_file: configs/stocks_full.yaml
   n_stocks: 20
   min_price: 5.0

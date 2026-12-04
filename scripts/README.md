@@ -15,6 +15,7 @@
 | `preflight.py` | Phase 2 | GPU, ≤ 20 min (`slurm/preflight.sbatch`): every stage once on one stock with real books, PASS/FAIL table, samples/s, peak GPU memory |
 | `evaluate.py` | M7 | CPU, a few minutes (metrics + 99%/95% MCS per stock × horizon → `tables/metrics.parquet`, `mcs.parquet`) |
 | `analyse.py` | M8 | CPU (predictability horizons, 3 figures, `summary_by_*.{csv,tex}`; copies to `runtime.export_root`) |
+| `cross_window.py` | Windows | CPU, seconds (after `evaluate.py`/`analyse.py --window W` for each window): cross-window CE improvement, share of windows with the benchmark outside the 99% MCS, fig1/fig3 per window → `results/<plan>/windows/` |
 
 Every script takes `--config configs/full.yaml|configs/mini.yaml` (default full), `--runtime local|box|colab|perlmutter`, `--set key=value` config overrides and a tiny mode
 (`--raw DAY=slice.gz`, `--limit-messages 1e6`, `--stocks AAPL`), skips finished outputs unless

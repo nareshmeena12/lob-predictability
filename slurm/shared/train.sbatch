@@ -12,6 +12,7 @@
 # and per-run lock files stop two jobs from training the same run. 2 GPUs x JOBS_PER_GPU runs.
 #   sbatch --export=ALL,SHARD=0/2 slurm/shared/train.sbatch
 #   sbatch --export=ALL,SHARD=1/2 slurm/shared/train.sbatch
+# WINDOWS="W2 W3": after W1, the same shard of each rolling window (results/<plan>/<window>/).
 # Resubmit the same command after a timeout: finished runs are skipped, the rest resume.
 set -uo pipefail
 source slurm/env.sh
@@ -19,9 +20,15 @@ CONFIG="${CONFIG:-configs/full.yaml}"
 SHARD="${SHARD:-0/1}"
 JOBS_PER_GPU="${JOBS_PER_GPU:-3}"
 CPUS=$(( ${SLURM_CPUS_PER_TASK:-64} / 2 ))
-echo "host $(hostname)  config $CONFIG  shard $SHARD  gpus ${CUDA_VISIBLE_DEVICES:-?}  jobs/gpu $JOBS_PER_GPU  cores $CPUS  $(date)"
+WINDOWS="${WINDOWS:-}"
+echo "host $(hostname)  config $CONFIG  windows [W1 $WINDOWS]  shard $SHARD  gpus ${CUDA_VISIBLE_DEVICES:-?}  jobs/gpu $JOBS_PER_GPU  cores $CPUS  $(date)"
 git rev-parse --short HEAD
 nvidia-smi --query-gpu=index,name,memory.total --format=csv
-# shellcheck disable=SC2086
-python -m lobpred.train.launch --config "$CONFIG" --runtime perlmutter --gpus auto \
-    --jobs-per-gpu "$JOBS_PER_GPU" --cpus "$CPUS" --shard "$SHARD" ${TRAIN_EXTRA:+--extra $TRAIN_EXTRA}
+rc=0
+for W in W1 $WINDOWS; do
+  WARG=(); [ "$W" != W1 ] && WARG=(--window "$W")
+  echo "=== $(date '+%F %T') window $W"
+  # shellcheck disable=SC2086
+  python -m lobpred.train.launch --config "$CONFIG" --runtime perlmutter ${WARG[@]+"${WARG[@]}"} --gpus auto       --jobs-per-gpu "$JOBS_PER_GPU" --cpus "$CPUS" --shard "$SHARD" ${TRAIN_EXTRA:+--extra $TRAIN_EXTRA} || rc=1
+done
+exit $rc

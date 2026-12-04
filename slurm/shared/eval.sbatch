@@ -19,4 +19,13 @@ echo "host $(hostname)  config $CONFIG  $(date)"
 git rev-parse --short HEAD
 python scripts/evaluate.py --config "$CONFIG" --runtime perlmutter
 python scripts/analyse.py --config "$CONFIG" --runtime perlmutter
+WINDOWS="${WINDOWS:-}"                    # rolling windows: per-window evaluation + cross-window summary
+if [ -n "$WINDOWS" ]; then
+  for W in $WINDOWS; do
+    python scripts/evaluate.py --config "$CONFIG" --runtime perlmutter --window "$W" --kind main
+    python scripts/analyse.py --config "$CONFIG" --runtime perlmutter --window "$W"
+  done
+  # shellcheck disable=SC2086
+  python scripts/cross_window.py --config "$CONFIG" --runtime perlmutter --windows W1 $WINDOWS
+fi
 echo "results in $HOME/lob-results  $(date)"
