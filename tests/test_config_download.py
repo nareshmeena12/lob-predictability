@@ -28,7 +28,7 @@ def test_colab_split_roots():
 def test_overrides_and_fresh_dicts():
     a = load_config(overrides={"train.max_epochs": 1})
     b = load_config()
-    assert a["train"]["max_epochs"] == 1 and b["train"]["max_epochs"] == 30
+    assert a["train"]["max_epochs"] == 1 and b["train"]["max_epochs"] == 15
 
 
 def test_bad_runtime():

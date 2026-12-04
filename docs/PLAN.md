@@ -1,40 +1,43 @@
-# Plan — Phase 1
+# Plan — Phase 1 (mini replication)
+
+**Scope cut (~10 h of work left):** 10 stocks (one per activity decile) × 3 days of 2025 ITCH data
+(train 2025-12-08, validation 2025-12-09, test 2025-12-10) × 3 representations = **30 runs**.
+Training samples every 5th event, ≤ 15 epochs, patience 3. Compute: NERSC Perlmutter (account
+m4392_g, GPU nodes, `slurm/`); the Colab/HF path stays available but optional.
 
 Each milestone ends with a check that must pass before the next one starts.
 
 | # | Milestone | Where | Done when |
 |---|---|---|---|
-| M0 | Environment, `pyproject.toml`, download script for the 6 ITCH days, public GitHub repo | local | `scripts/download_itch.py` resumes partial downloads and verifies file sizes |
+| M0 | Environment, `pyproject.toml`, download script for the ITCH days, public GitHub repo | local | `scripts/download_itch.py` resumes partial downloads and verifies file sizes |
 | M1 | ITCH parser + book rebuild (numba) + unit tests | local | `pytest` passes on hand-written message sequences; one stock on one day rebuilds in seconds |
-| M2 | Stock selection (§3) | box or Colab CPU | `configs/stocks.yaml` with 20 stocks and the reason for each |
-| M3 | Full build: 20 stocks × 6 days → Parquet + metadata + validation report | box or Colab CPU | all §2.5 checks pass; `validation.parquet` saved |
-| M4 | Push to private HF dataset `nareshmeena12/lob-predictability-data` | box or Colab CPU | download in a fresh Colab session reproduces identical file hashes |
+| M2 | Stock selection (§3) | Perlmutter (`slurm/build.sbatch`) | `configs/stocks.yaml` with 10 stocks (one per decile) and the reason for each |
+| M3 | Full build: 10 stocks × 3 days → Parquet + metadata + validation report | Perlmutter (`slurm/build.sbatch`) | all §2.5 checks pass; `validation.parquet` saved |
+| M4 | (optional) Push to private HF dataset `nareshmeena12/lob-predictability-data` | Perlmutter login node | only if Colab is used; data otherwise stays on `$PSCRATCH` |
 | M5 | Labels, three input builders, model, GPU-resident training loop, checkpoint/resume, Colab notebooks | local + Colab T4/L4 | 1 stock × 3 inputs × 1 epoch runs on Colab; killing and restarting the run resumes from the checkpoint; samples/s logged; label class shares ≈ 1/3 each on training days |
-| M6 | All 60 training runs, in batches of ~2 h | Colab A100 | every run has a checkpoint, logs and test predictions |
-| M7 | Evaluation: CE, accuracy, F1, benchmark, MCS | Colab (CPU is enough) | `metrics.parquet` and `mcs.parquet` complete for 20 × 9 × 4 |
-| M8 | Analysis figures and tables (§9) | Colab or local | 5 figures/tables saved in `results/` |
+| M6 | All 30 training runs | Perlmutter, 1 node × 4 A100 (`slurm/train.sbatch`) | every run has a checkpoint, logs and test predictions |
+| M7 | Evaluation: CE, accuracy, F1, benchmark, MCS (99%) | same job as M6 | `metrics.parquet` and `mcs.parquet` complete for 10 × 9 × 4 |
+| M8 | Analysis: predictability horizon per stock, 3 figures, results table (CSV + LaTeX) | same job as M6 | saved in `results/` and copied to `$HOME/lob-results` |
 | M9 | Report | — | draft with replication table vs. paper and the stock-characteristics analysis |
 
-## GPU budget (Phase 1)
+## GPU budget (Phase 1, Perlmutter)
 
-| Item | GPU-hours |
+| Item | Node-hours (4 × A100) |
 |---|---|
-| 60 training runs (20 stocks × 3 inputs, ≤30 epochs, ×10 downsampling) | ~2.5 |
-| Test-day inference (all events) | ~0.5 |
-| Debugging / reruns buffer | ~2 |
-| **Total** | **~5** |
+| Build (shared QOS, 2 GPUs, ≤ 1.5 h; CPU-bound) | ≤ 0.75 |
+| 30 training runs + test inference + evaluation, 2-3 jobs per GPU | ≤ 2 |
+| Debugging / reruns buffer | ~1 |
+| **Total** | **≤ 4** |
 
-Assumptions: ~300k book events per stock-day, ~20k training samples/s with GPU-resident data. Both are measured in M5; update this table with the measured numbers.
+Assumptions: 0.1–3 M book events per stock-day (decile 10 to decile 1), training samples = train-day
+events / 5, ≤ 15 epochs. Measured CPU throughput in M5: 90–320 samples/s per process (GPU not yet
+measured); `done.json` of every run records samples/s; update this table after M6.
 
-Debug on local CPU or a Colab T4/L4; use the Colab A100 only for M6. Throughput on Colab may differ from the estimate: re-measure in M5 and update this table.
+## Timeline (~10 hours)
 
-## Timeline (working days)
-
-- Days 1–3: M0–M4
-- Days 4–5: M5
-- Day 6: M6
-- Days 7–8: M7–M8
-- Days 9–10: M9
+- 1 h: Perlmutter setup, downloads (DTN, in parallel), M2–M3 build job
+- 2–3 h: M6 training job (M7–M8 run at its end)
+- rest: inspect results, M9 report
 
 ## Phase 2 (only after M9)
 

@@ -4,9 +4,10 @@ Filters: production symbols (authenticity 'P'), listing market in `market_catego
 issue classification in `issue_classifications` (common stock), not an ETP, not
 halted, regular-hours VWAP >= min_price, at least `min_trades` regular-hours trades.
 Then: top `top_n` by regular-hours book messages, deciles of that ranking
-(decile 1 = most active), and within each decile the names nearest the given
-quantiles of log price, so every activity decile gets a low- and a high-priced
-stock (-> spread in relative tick size).
+(decile 1 = most active), and within each decile the name(s) nearest given
+quantiles of log price. Decile d uses quantiles price_quantiles[(d - 1 + i) % len]
+for i < per_decile: with one stock per decile, low- and high-priced picks alternate
+across deciles (-> spread in relative tick size).
 """
 
 from __future__ import annotations
@@ -41,15 +42,14 @@ def select_stocks(census: pl.DataFrame, sel: dict, min_price: float,
                            decile=(pl.int_range(0, n) * 10 // n + 1).cast(pl.Int32),
                            log_price=pl.col("vwap_rth").log())
     qs = sel["price_quantiles"]
-    if len(qs) != sel["per_decile"]:
-        raise ValueError("price_quantiles must have per_decile entries")
     picks = []
     for d in range(1, 11):
+        dq = [qs[(d - 1 + i) % len(qs)] for i in range(sel["per_decile"])]
         g = top.filter(pl.col("decile") == d)
         lp = g["log_price"].to_numpy()
         lo, hi = int(g["n_book_rth"].min()), int(g["n_book_rth"].max())
         taken: set[str] = set()
-        for q in qs:
+        for q in dq:
             target = float(np.quantile(lp, q))
             order = np.argsort(np.abs(lp - target), kind="stable")
             for i in order:

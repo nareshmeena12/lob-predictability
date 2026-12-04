@@ -105,6 +105,12 @@ def test_selection_two_per_decile_spread_by_price():
     assert picks["symbol"][0] not in picks2["symbol"].to_list()
 
 
+def test_selection_one_per_decile_alternates_price():
+    picks = select_stocks(_fake_census(), {**SEL, "per_decile": 1}, 5.0)
+    assert picks.height == 10 and picks["decile"].to_list() == list(range(1, 11))
+    assert picks["price_quantile"].to_list() == [0.25, 0.75] * 5
+
+
 def test_selection_too_few_and_stock_list(tmp_path):
     with pytest.raises(ValueError):
         select_stocks(_fake_census(15), SEL, 5.0)
