@@ -24,3 +24,6 @@ train:
   train_downsample: 5           # one training day only (DEVIATIONS #12)
   max_epochs: 15
   patience: 3
+
+pooled:
+  enabled: false

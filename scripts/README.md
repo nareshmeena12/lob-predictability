@@ -9,6 +9,7 @@
 | `build_books.py` | M3 | box (one process per day file, then a pool over stock-days); `--pilot` for 3 stocks × 1 day |
 | `push_hf.py` / `pull_hf.py` | M4 | box or Colab / GPU machine (private HF dataset + sha256 manifest) |
 | `train.py` | M5–M6 | GPU (one stock × representation per call; a launcher runs ~6 at once) |
+| `train_pooled.py` | Phase 2 | GPU (pooled model on 15 stocks → zero-shot / in-sample predictions → fine-tune the 5 held-out stocks) |
 | `evaluate.py` | M7 | CPU, a few minutes (metrics + 99%/95% MCS per stock × horizon → `tables/metrics.parquet`, `mcs.parquet`) |
 | `analyse.py` | M8 | CPU (predictability horizons, 3 figures, `summary_by_*.{csv,tex}`; copies to `runtime.export_root`) |
 

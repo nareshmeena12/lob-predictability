@@ -24,13 +24,19 @@ from .mcs import stock_mcs
 from .metrics import align_stock, load_preds, stock_metrics
 
 
-def find_preds(runs_dir: Path, stocks: list[str] | None = None) -> dict[str, dict[str, Path]]:
-    """{stock: {rep: preds path}} for every run directory with test predictions."""
+MODEL_DIRS = ("train", "pooled", "finetune")     # Phase 1 runs + Phase 2 pooled models
+
+
+def find_preds(runs_dirs: Path | list[Path], stocks: list[str] | None = None,
+               models: list[str] | None = None) -> dict[str, dict[str, Path]]:
+    """{stock: {model: preds path}} from `<dir>/<STOCK>__<model>/preds_test.npz`."""
     out: dict[str, dict[str, Path]] = defaultdict(dict)
-    for f in sorted(Path(runs_dir).glob("*__*/preds_test.npz")):
-        stock, _, rep = f.parent.name.partition("__")
-        if stocks is None or stock in stocks:
-            out[stock][rep] = f
+    dirs = [runs_dirs] if isinstance(runs_dirs, (str, Path)) else runs_dirs
+    for d in dirs:
+        for f in sorted(Path(d).glob("*__*/preds_test.npz")):
+            stock, _, model = f.parent.name.partition("__")
+            if (stocks is None or stock in stocks) and (models is None or model in models):
+                out[stock][model] = f
     return dict(out)
 
 
@@ -38,7 +44,7 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
              tables_dir: Path | None = None, reps: int | None = None, aggregate: int | None = None,
              block_size: int | None = None, force: bool = False, log=print) -> dict[str, pd.DataFrame]:
     ev = cfg["eval"]
-    runs_dir = Path(runs_dir or Path(cfg["paths"]["runs"]) / "train")
+    runs_dirs = [Path(runs_dir)] if runs_dir else [Path(cfg["paths"]["runs"]) / d for d in MODEL_DIRS]
     tables = Path(tables_dir or cfg["paths"]["tables"])
     cache = tables / "eval"
     cache.mkdir(parents=True, exist_ok=True)
@@ -46,21 +52,22 @@ def evaluate(cfg: dict, stocks: list[str] | None = None, runs_dir: Path | None =
     aggregate = aggregate or ev.get("mcs_aggregate", 100)
     block_size = block_size or ev.get("mcs_block_size")
     levels = tuple(ev["mcs_levels"])
-    found = find_preds(runs_dir, stocks)
+    found = find_preds(runs_dirs, stocks)
     if not found:
-        raise FileNotFoundError(f"no preds_test.npz under {runs_dir}")
+        raise FileNotFoundError(f"no preds_test.npz under {[str(d) for d in runs_dirs]}")
     expected = set(cfg["inputs"]["representations"])
     all_m, all_c = [], []
     for stock, files in sorted(found.items()):
         fm, fc = cache / f"{stock}.metrics.parquet", cache / f"{stock}.mcs.parquet"
         newest = max(p.stat().st_mtime for p in files.values())
         if not force and fm.exists() and fc.exists() and fm.stat().st_mtime >= newest \
-                and set(pd.read_parquet(fm)["model"]) >= set(files):
+                and set(pd.read_parquet(fm)["model"]) >= set(files) \
+                and "set" in pd.read_parquet(fc).columns:
             log(f"{stock}: cached")
         else:
             t0 = time.time()
-            if set(files) != expected:
-                log(f"{stock}: WARNING only {sorted(files)} finished")
+            if not expected <= set(files):
+                log(f"{stock}: WARNING per-stock runs missing: {sorted(expected - set(files))}")
             aligned = align_stock({r: load_preds(p) for r, p in files.items()})
             m = pd.DataFrame(stock_metrics(stock, aligned))
             c = pd.DataFrame(stock_mcs(stock, aligned, levels, reps, aggregate, block_size,
@@ -116,6 +123,8 @@ def analyse(cfg: dict, tables_dir: Path | None = None, figures_dir: Path | None 
     out += A.write_table(by_h, tables / "summary_by_horizon",
                          "Per horizon: median CE improvement (%) and share of stocks in the 99% MCS")
     out.append(A.fig_ce_improvement(metrics, figs / "fig1_ce_improvement_vs_horizon.png"))
+    if metrics["model"].isin(A.POOLED_MODELS).any():
+        out.append(A.fig_pooled(metrics, cfg["pooled"]["rep"], figs / "fig4_pooled_vs_per_stock.png"))
     out.append(A.fig_horizon_per_stock(by_stock, H, figs / "fig2_predictability_horizon.png"))
     rho = (float("nan"),) * 2 + (0,)
     if "updates_per_price_change" in by_stock:

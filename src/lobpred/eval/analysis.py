@@ -26,9 +26,22 @@ REP_COLORS = {"deepLOB": "#257de0", "deepOF": "#f47230", "deepVOL": "#00b894"}
 INK, INK2, GRID = "#191919", "#666666", "#e7e7e7"
 
 
+POOLED_MODELS = ("pooled", "zeroshot", "finetuned")
+
+
+def _set(mcs: pd.DataFrame, name: str) -> pd.DataFrame:
+    """Rows of one MCS model set (files without a `set` column hold only the core set)."""
+    if "set" not in mcs:
+        return mcs
+    sub = mcs[mcs["set"] == name]
+    return sub if len(sub) or name == "core" else mcs[mcs["set"] == "core"]
+
+
 def predictability_horizons(mcs: pd.DataFrame, level: int = 99) -> pd.DataFrame:
-    """Per stock: largest h with the benchmark outside the `level`% MCS, and the count of such h."""
-    b = mcs[mcs["model"] == BENCH]
+    """Per stock: largest h with the benchmark outside the `level`% MCS, and the count of such h.
+    Uses the core set (benchmark + per-stock representations), the Phase 1 definition."""
+    b = _set(mcs, "core")
+    b = b[b["model"] == BENCH]
     out_col = f"in_mcs_{level}"
     rows = []
     for stock, g in b.groupby("stock"):
@@ -72,10 +85,12 @@ def summary_by_horizon(metrics: pd.DataFrame, mcs: pd.DataFrame) -> pd.DataFrame
     out = m.pivot_table(index="horizon", columns="model", values="ce_improvement_pct",
                         aggfunc="median")
     out.columns = [f"median_dCE%_{c}" for c in out.columns]
-    share = mcs.pivot_table(index="horizon", columns="model", values="in_mcs_99", aggfunc="mean")
+    share = _set(mcs, "all").pivot_table(index="horizon", columns="model", values="in_mcs_99",
+                                         aggfunc="mean")
     share.columns = [f"share_in_MCS99_{c}" for c in share.columns]
     out = out.join(share)
-    b = mcs[mcs["model"] == BENCH].groupby("horizon")["in_mcs_99"]
+    core = _set(mcs, "core")
+    b = core[core["model"] == BENCH].groupby("horizon")["in_mcs_99"]
     out["n_stocks_predictable"] = b.apply(lambda v: int((~v.astype(bool)).sum()))
     out["n_stocks"] = b.size()
     return out.reset_index()
@@ -121,7 +136,7 @@ def _plt():
 
 def fig_ce_improvement(metrics: pd.DataFrame, out: Path) -> Path:
     plt = _plt()
-    m = metrics[metrics["model"] != BENCH]
+    m = metrics[metrics["model"].isin(REP_ORDER)]
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
     _style(ax)
     H = sorted(m["horizon"].unique())
@@ -142,6 +157,43 @@ def fig_ce_improvement(metrics: pd.DataFrame, out: Path) -> Path:
     ax.set_title("Cross-entropy improvement vs horizon (median, IQR across stocks)",
                  color=INK, fontsize=11, loc="left")
     ax.legend(frameon=False, fontsize=9, loc="upper right")
+    fig.tight_layout()
+    return _save(fig, out)
+
+
+def fig_pooled(metrics: pd.DataFrame, rep: str, out: Path) -> Path:
+    """Median CE improvement by horizon. Left: in-sample stocks, per-stock vs pooled.
+    Right: held-out stocks, per-stock vs zero-shot vs fine-tuned. Same colour = same weights
+    family (per-stock blue, pooled/zero-shot orange, fine-tuned aqua)."""
+    plt = _plt()
+    H = sorted(metrics["horizon"].unique())
+    piv = metrics.pivot_table(index=["stock", "horizon"], columns="model",
+                              values="ce_improvement_pct").reset_index()
+    ins = piv[piv.get("pooled", pd.Series(np.nan, index=piv.index)).notna()] if "pooled" in piv else piv[:0]
+    hold = piv[piv["zeroshot"].notna()] if "zeroshot" in piv else piv[:0]
+    panels = [("In-sample stocks", ins, [(rep, f"per-stock {rep}", "#257de0"),
+                                          ("pooled", "pooled", "#f47230")]),
+              ("Held-out stocks", hold, [(rep, f"per-stock {rep}", "#257de0"),
+                                         ("zeroshot", "pooled, zero-shot", "#f47230"),
+                                         ("finetuned", "pooled, fine-tuned", "#00b894")])]
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.0), dpi=200, sharey=True)
+    for ax, (title, df, series) in zip(axes, panels):
+        _style(ax)
+        n = df["stock"].nunique()
+        for col, label, c in series:
+            if col not in df or df[col].isna().all():
+                continue
+            med = df.groupby("horizon")[col].median().reindex(H)
+            ax.plot(H, med, color=c, linewidth=2, marker="o", markersize=4.5,
+                    markeredgecolor="white", markeredgewidth=1, label=label)
+        ax.axhline(0, color=INK2, linewidth=1)
+        ax.set_xscale("log")
+        ax.set_xticks(H, [str(h) for h in H])
+        ax.minorticks_off()
+        ax.set_xlabel("Horizon h (order-book events)", color=INK, fontsize=10)
+        ax.set_title(f"{title} (n = {n}, median)", color=INK, fontsize=11, loc="left")
+        ax.legend(frameon=False, fontsize=9, loc="best")
+    axes[0].set_ylabel("Test CE improvement over benchmark (%)", color=INK, fontsize=10)
     fig.tight_layout()
     return _save(fig, out)
 

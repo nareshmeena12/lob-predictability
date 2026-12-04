@@ -75,12 +75,17 @@ def rng_state() -> dict:
 
 
 def masked_ce(logits: torch.Tensor, y: torch.Tensor, w: torch.Tensor | None = None) -> torch.Tensor:
-    """Mean over horizons of the (weighted) per-horizon CE over valid labels (y >= 0)."""
+    """Mean over horizons of the (weighted) per-horizon CE over valid labels (y >= 0).
+
+    w: (H, 3) class weights, or (B, H, 3) per-sample weights (pooled model: each sample
+    carries its own stock's weights)."""
     logits = logits.float()
     mask = y >= 0
     yc = y.clamp_min(0)
     nll = -F.log_softmax(logits, dim=-1).gather(-1, yc.unsqueeze(-1)).squeeze(-1)
-    if w is not None:
+    if w is not None and w.dim() == 3:
+        nll = nll * w.gather(-1, yc.unsqueeze(-1)).squeeze(-1)
+    elif w is not None:
         nll = nll * w[torch.arange(y.shape[1], device=y.device)[None, :], yc]
     per_h = (nll * mask).sum(0) / mask.sum(0).clamp_min(1)
     return per_h.mean()
@@ -93,17 +98,20 @@ def _save_atomic(obj, path: Path) -> None:
 
 
 class Batcher:
-    """Turns window-end indices into model inputs (index arithmetic, no copies of x)."""
+    """Turns window-end indices into model inputs (index arithmetic, no copies of x).
 
-    def __init__(self, data: StockData, lookback: int):
-        self.x, self.y, self.rep = data.x, data.y, data.rep
-        self.off = window_offsets(lookback, data.x.device)
+    Built from a StockData, or from raw (x, y, rep) tensors (pooled data)."""
+
+    def __init__(self, data: StockData | None, lookback: int, x: torch.Tensor | None = None,
+                 y: torch.Tensor | None = None, rep: str | None = None):
+        self.x, self.y, self.rep = (data.x, data.y, data.rep) if data is not None else (x, y, rep)
+        self.off = window_offsets(lookback, self.x.device)
 
     def __call__(self, ends: torch.Tensor):
         xb = gather_windows(self.x, ends, self.off)
         if self.rep == "deepVOL":
             xb = max_scale(xb)
-        return xb, self.y[ends]
+        return xb, self.y[ends].long()
 
 
 @torch.no_grad()
@@ -128,13 +136,34 @@ def ce_per_horizon(probs: torch.Tensor, y: torch.Tensor) -> np.ndarray:
     return ((-p.log() * mask).sum(0) / mask.sum(0).clamp_min(1)).numpy()
 
 
+def save_preds(path: Path, cfg: dict, data: StockData, probs: torch.Tensor, y: torch.Tensor) -> Path:
+    """Test predictions in the M5 format (atomic): probs f16 (n, H, 3), labels, keys, class stats."""
+    te = data.splits["test"]
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.stem + ".tmp.npz")
+    days, day_idx = np.unique(te.day.astype("U10"), return_inverse=True)
+    np.savez(tmp, probs=probs.numpy().astype(np.float16), labels=y.numpy().astype(np.int8),
+             days=days, day_idx=day_idx.astype(np.int8), row=te.row.astype(np.int32),
+             ts_ns=te.ts_ns.astype(np.int64), horizons=np.array(cfg["labels"]["horizons"]),
+             class_freq_train=data.class_freq["train"], class_freq_val=data.class_freq["val"],
+             class_count_train=data.class_count["train"], class_count_val=data.class_count["val"],
+             gamma=np.asarray(data.gamma, np.float64))
+    os.replace(tmp, path)
+    return path
+
+
 # ------------------------------------------------------------------ main entry
 def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
               meta_dir: Path | None = None, run_dir: Path | None = None,
               device: str | None = None, max_epochs: int | None = None,
               max_rows_per_day: int | None = None, max_batches_per_epoch: int | None = None,
-              stop_after_epoch: int | None = None, log: Callable[[str], None] = print) -> dict:
-    """Train (or resume) one run; returns its summary. Idempotent: finished runs are skipped."""
+              stop_after_epoch: int | None = None, init_state: Path | None = None,
+              log: Callable[[str], None] = print) -> dict:
+    """Train (or resume) one run; returns its summary. Idempotent: finished runs are skipped.
+
+    init_state: weights to start from on a fresh run (fine-tuning the pooled model);
+    ignored when resuming from last.pt."""
     tc = cfg["train"]
     run_dir = Path(run_dir or run_dir_for(cfg, stock, rep))
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -169,6 +198,9 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
 
     last = run_dir / "last.pt"
     start, best_val, bad, history = 0, float("inf"), 0, []
+    if init_state is not None and not last.exists():
+        model.load_state_dict(torch.load(init_state, map_location=dev, weights_only=True))
+        log(f"{stock} {rep}: initialised from {init_state}")
     if last.exists():
         ck = torch.load(last, map_location=dev, weights_only=False)
         model.load_state_dict(ck["model"])
@@ -233,15 +265,7 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
     t0 = time.time()
     pt, yt = predict(model, batcher, te.ends, eval_b, amp)
     t_pred = time.time() - t0
-    pred_path = run_dir / "preds_test.npz"
-    tmp = run_dir / "preds_test.tmp.npz"
-    days, day_idx = np.unique(te.day.astype("U10"), return_inverse=True)
-    np.savez(tmp, probs=pt.numpy().astype(np.float16), labels=yt.numpy().astype(np.int8),
-             days=days, day_idx=day_idx.astype(np.int8), row=te.row.astype(np.int32),
-             ts_ns=te.ts_ns.astype(np.int64), horizons=np.array(cfg["labels"]["horizons"]),
-             class_freq_train=data.class_freq["train"], class_freq_val=data.class_freq["val"],
-             class_count_train=data.class_count["train"], class_count_val=data.class_count["val"])
-    os.replace(tmp, pred_path)
+    pred_path = save_preds(run_dir / "preds_test.npz", cfg, data, pt, yt)
     ce = ce_per_horizon(pt, yt) if yt.numel() else np.full(len(cfg["labels"]["horizons"]), np.nan)
     sps = [h["samples_per_s"] for h in history]
     summary = {"stock": stock, "rep": rep, "epochs": len(history),
@@ -251,7 +275,8 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
                "predict_events_per_s": te.ends.numel() / max(t_pred, 1e-9),
                "preds_bytes": pred_path.stat().st_size, "data_s": t_data,
                "wall_s": time.time() - t_start, "device": str(dev), "n_params": n_params(model),
-               "history": history, "git": git_hash()}
+               "history": history, "init_state": str(init_state) if init_state else None,
+               "git": git_hash()}
     write_json(summary, done)
     log(f"{stock} {rep}: done, best val CE {best_val:.5f}, test CE (mean of 9) {np.nanmean(ce):.5f},"
         f" preds {pred_path.stat().st_size / 1e6:.1f} MB")

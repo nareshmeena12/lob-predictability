@@ -86,6 +86,17 @@ train:
   checkpoint_every_epoch: true
   concurrent_jobs: 6
 
+pooled:                        # Phase 2: one model across stocks (train/pooled.py, scripts/train_pooled.py)
+  enabled: false
+  rep: deepOF                  # deepLOB / deepOF / deepVOL
+  train_stocks: null           # explicit lists override the decile rule below
+  holdout_stocks: null         # null: 2nd stock of each of holdout_deciles (fixed, stratified)
+  holdout_deciles: [2, 4, 6, 8, 10]
+  samples_per_stock: null      # training windows per stock per epoch; null = median (balanced)
+  max_epochs: null             # null = train.max_epochs
+  finetune_epochs: 5
+  finetune_lr: 0.001           # 10x below the from-scratch lr (DEVIATIONS #16)
+
 eval:
   mcs_levels: [0.95, 0.99]
   mcs_block_size: null         # null: Politis-White optimal length on the aggregated losses; reported

@@ -67,15 +67,29 @@ def run_mcs(losses: np.ndarray, models: list[str], levels=(0.95, 0.99), reps: in
     return rows
 
 
+CORE = ("deepLOB", "deepOF", "deepVOL")
+
+
+def model_sets(models: list[str]) -> dict[str, list[str]]:
+    """'core' = benchmark + per-stock representations (Phase 1 definition of predictability);
+    'all' = every model, incl. pooled / zero-shot / fine-tuned (only if there are extras)."""
+    core = [BENCH] + [m for m in CORE if m in models]
+    sets = {"core": core}
+    extra = sorted(m for m in models if m not in core)
+    if extra:
+        sets["all"] = core + extra
+    return sets
+
+
 def stock_mcs(stock: str, aligned: dict, levels=(0.95, 0.99), reps: int = 1000,
               aggregate: int = 100, block_size: int | None = None, seed: int = 0) -> list[dict]:
-    """MCS for every horizon of one stock (models = benchmark + available reps)."""
-    models = [BENCH] + sorted(m for m in aligned["probs"] if m != BENCH)
+    """MCS for every horizon of one stock and every model set (column `set`)."""
     rows = []
-    for j, h in enumerate(aligned["horizons"]):
-        L = loss_matrix(aligned, j, models)
-        if L.shape[0] < 2 * max(aggregate, 1) * 10:      # too few events for a meaningful MCS
-            continue
-        for r in run_mcs(L, models, levels, reps, aggregate, block_size, seed + j):
-            rows.append({"stock": stock, "horizon": int(h), **r})
+    for set_name, models in model_sets(list(aligned["probs"])).items():
+        for j, h in enumerate(aligned["horizons"]):
+            L = loss_matrix(aligned, j, models)
+            if L.shape[0] < 2 * max(aggregate, 1) * 10:      # too few events for a meaningful MCS
+                continue
+            for r in run_mcs(L, models, levels, reps, aggregate, block_size, seed + j):
+                rows.append({"stock": stock, "set": set_name, "horizon": int(h), **r})
     return rows

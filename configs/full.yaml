@@ -23,3 +23,6 @@ train:
   train_downsample: 10          # paper: 10
   max_epochs: 30                # paper: 50 (DEVIATIONS #4)
   patience: 5                   # paper: 10
+
+pooled:
+  enabled: true                 # 15 train / 5 held-out stocks

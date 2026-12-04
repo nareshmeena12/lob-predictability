@@ -29,8 +29,8 @@ from ..selection import read_stock_list
 from .loop import run_dir_for
 
 
-def status(cfg: dict, stock: str, rep: str) -> str:
-    d = run_dir_for(cfg, stock, rep)
+def status(cfg: dict, stock: str, rep: str, run_dir_fn: Callable = run_dir_for) -> str:
+    d = run_dir_fn(cfg, stock, rep)
     if (d / "done.json").exists():
         return "done"
     if (d / "last.pt").exists():
@@ -94,15 +94,19 @@ def train_cmd(config_path: str, runtime: str, stock: str, rep: str, extra: list[
 def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]], jobs: int = 1,
            extra: list[str] = (), gpus: list[str] | None = None, jobs_per_gpu: int = 1,
            cpus: int | None = None, poll_s: float = 5.0, log=print,
-           cmd_fn: Callable[..., list[str]] = train_cmd) -> list[dict]:
-    """Run pending runs; returns one record per started run (run, gpu, start, end, rc)."""
+           cmd_fn: Callable[..., list[str]] = train_cmd,
+           run_dir_fn: Callable[[dict, str, str], Path] = run_dir_for) -> list[dict]:
+    """Run pending runs; returns one record per started run (run, gpu, start, end, rc).
+
+    cmd_fn / run_dir_fn make it reusable for other per-stock jobs (pooled fine-tuning)."""
     gpus = list(gpus or [])
     capacity = len(gpus) * jobs_per_gpu if gpus else jobs
-    pending = [r for r in runs if status(cfg, *r) != "done"]
+    status_ = lambda c, st, rp: status(c, st, rp, run_dir_fn)  # noqa: E731
+    pending = [r for r in runs if status_(cfg, *r) != "done"]
     threads = max(1, (cpus or available_cpus()) // max(capacity, 1))
     log(f"{len(runs)} runs: {len(runs) - len(pending)} done, "
-        f"{sum(status(cfg, *r) == 'partial' for r in pending)} to resume, "
-        f"{sum(status(cfg, *r) == 'new' for r in pending)} new; {capacity} at a time"
+        f"{sum(status_(cfg, *r) == 'partial' for r in pending)} to resume, "
+        f"{sum(status_(cfg, *r) == 'new' for r in pending)} new; {capacity} at a time"
         + (f" on GPUs {gpus} ({jobs_per_gpu} per GPU)" if gpus else "")
         + f", {threads} CPU threads each")
     load = {g: 0 for g in gpus}
@@ -115,7 +119,7 @@ def launch(cfg: dict, config_path: str, runtime: str, runs: list[tuple[str, str]
             if gpus and gpu is None:
                 break
             stock, rep = pending.pop(0)
-            d = run_dir_for(cfg, stock, rep)
+            d = run_dir_fn(cfg, stock, rep)
             d.mkdir(parents=True, exist_ok=True)
             fh = open(d / "stdout.log", "a", encoding="utf-8")
             cmd = cmd_fn(config_path, runtime, stock, rep, list(extra))
