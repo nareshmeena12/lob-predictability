@@ -86,7 +86,7 @@ Databento XNAS.ITCH mbp-10, 2025-11-03 to 2026-04-30, 20 stocks (`configs/stocks
 | B1 stock list, coverage check, ETHZ replacement | login node | `scripts/databento_stocks.py` |
 | B2 fetch the missing symbol-months (only the replacement) | login node | `scripts/databento_fetch.py` |
 | B3 convert mbp-10 to books + stats | GPU node CPUs | `STAGE=prep slurm/run_databento.sh` |
-| B4 cross-check vs ITCH (stop and review `crosscheck.csv`) | same | (in `prep`) |
+| B4 cross-check vs ITCH: time-weighted best bid/ask ≥ 99.5% gates `STAGE=train`; `scripts/databento_diagnose.py` for failing days | same | (in `prep`) |
 | B5 windows from the data | same | `scripts/databento_windows.py` (in `prep`) |
 | B6 train W1–W5, pooled + TSFM in W5, evaluate, cross-window, figures, ITCH vs Databento | GPU node | `STAGE=train`, then `STAGE=eval` |
 | B8 GPU budget from the measured events/day | any | `STAGE=budget` |

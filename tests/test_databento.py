@@ -259,3 +259,26 @@ def test_budget_estimate():
     assert df.loc["A", "run_hours"] == pytest.approx(2010 / 3600)
     assert df.loc["A", "gpu_hours"] == pytest.approx(2010 / 3600)            # 3 reps / 3 per GPU
     assert df.loc["tsfm", "gpu_hours"] == pytest.approx(2 * 2 * 2 * 2000 / 10 / 3600)
+
+
+def test_time_weighted_and_episodes():
+    import pandas as pd
+    from lobpred.databento.crosscheck import classify, mismatch_episodes, time_weighted
+
+    def book(ts, bid):
+        n = len(ts)
+        b = {"ts_ns": np.array(ts, np.int64), "ask_q": np.ones((n, 10), np.int32), "bid_q": np.ones((n, 10), np.int32),
+             "ask_p": np.full((n, 10), 1000, np.int64)}
+        b["bid_p"] = np.repeat(np.array(bid, np.int64)[:, None], 10, 1)
+        return b
+    # session [0, 1000): ITCH changes at 100, Databento 5 ns later (short); 500-900 really differs
+    itch = book([0, 100, 500, 900], [10, 20, 30, 40])
+    dbn = book([0, 105, 900], [10, 20, 40])
+    tw = time_weighted(itch, dbn, (0, 1000))
+    assert tw["best_agree_time"] == pytest.approx(1 - (5 + 400) / 1000)
+    ep = mismatch_episodes(itch, dbn, (0, 1000), raw_ts={"itch": np.array([0, 100, 100, 500, 900])})
+    assert ep["duration_ns"].tolist() == [5, 400] and ep["burst_start"].tolist() == [True, False]
+    c = classify(ep, 1000, short_ns=10)
+    assert c["n_episodes"] == 2 and c["share_episodes_short"] == 0.5 and c["cause"].startswith("real")
+    c2 = classify(pd.DataFrame({"start_ns": [1], "duration_ns": [3], "n_segments": [1], "burst_start": [True]}), 1000, 10)
+    assert c2["cause"] == "event grouping / alignment"

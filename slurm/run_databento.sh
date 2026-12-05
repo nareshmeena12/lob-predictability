@@ -6,6 +6,8 @@
 #   STAGE=train  per-stock runs of all windows (W1..W5), then pooled + TSFM in W5
 #   STAGE=eval   evaluate W1..W5 -> cross-window -> analyse -> ITCH vs Databento figure -> export
 #   STAGE=all    train + eval (after the cross-check was reviewed)
+#                train/all refuse to start unless crosscheck.csv passes: time-weighted best bid/ask
+#                agreement >= 99.5% on every stock-day (FORCE_TRAIN=1 overrides)
 #   STAGE=budget GPU-hour estimate from the converted data
 #   STAGE=prep bash slurm/run_databento.sh 2>&1 | tee logs/databento_prep_$(date +%m%d_%H%M).log
 set -uo pipefail
@@ -46,6 +48,10 @@ if [ "$STAGE" = "budget" ]; then
 fi
 
 if [ "$STAGE" = "train" ] || [ "$STAGE" = "all" ]; then
+  if [ "${FORCE_TRAIN:-0}" != "1" ]; then
+    python scripts/databento_crosscheck.py "${COMMON[@]}" --gate || {
+      stamp "STOP: cross-check gate failed (time-weighted best bid/ask >= 99.5% on every stock-day); FORCE_TRAIN=1 overrides"; exit 1; }
+  fi
   for W in $WINDOWS; do
     stamp "window $W: per-stock runs"
     python -m lobpred.train.launch "${COMMON[@]}" --window "$W" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU" \
