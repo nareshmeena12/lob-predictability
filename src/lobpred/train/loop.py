@@ -36,6 +36,7 @@ from ..features.dataset import StockData, build_stock_data
 from ..features.inputs import gather_windows, max_scale, window_offsets
 from ..models.deeplob import build_model, n_params
 from ..runlog import git_hash, write_json
+from .compile import SafeForward, clean_state, train_step
 
 
 # ------------------------------------------------------------------ helpers
@@ -93,6 +94,12 @@ def masked_ce(logits: torch.Tensor, y: torch.Tensor, w: torch.Tensor | None = No
         nll = nll * w[torch.arange(y.shape[1], device=y.device)[None, :], yc]
     per_h = (nll * mask).sum(0) / mask.sum(0).clamp_min(1)
     return per_h.mean()
+
+
+def update_json(path: Path, fields: dict) -> None:
+    """Merge fields into an existing JSON file (run.json: compile status after each epoch)."""
+    if path.exists():
+        write_json({**json.loads(path.read_text()), **fields}, path)
 
 
 def _save_atomic(obj, path: Path) -> None:
@@ -194,6 +201,7 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
     opt = torch.optim.Adam(model.parameters(), lr=tc["lr"], betas=tuple(tc["betas"]),
                            eps=tc["eps"])
     scaler = torch.amp.GradScaler("cuda", enabled=amp[2])
+    fwd = SafeForward(model, tc.get("compile", False), log)
     w = torch.as_tensor(data.class_weights, dtype=torch.float32, device=dev) \
         if tc.get("weighted_ce", True) else None
     batcher = Batcher(data, cfg["inputs"]["lookback"])
@@ -203,11 +211,11 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
     last = run_dir / "last.pt"
     start, best_val, bad, history = 0, float("inf"), 0, []
     if init_state is not None and not last.exists():
-        model.load_state_dict(torch.load(init_state, map_location=dev, weights_only=True))
+        model.load_state_dict(clean_state(torch.load(init_state, map_location=dev, weights_only=True)))
         log(f"{stock} {rep}: initialised from {init_state}")
     if last.exists():
         ck = torch.load(last, map_location=dev, weights_only=False)
-        model.load_state_dict(ck["model"])
+        model.load_state_dict(clean_state(ck["model"]))
         opt.load_state_dict(ck["optimizer"])
         scaler.load_state_dict(ck["scaler"])
         start, best_val, bad, history = ck["epoch"] + 1, ck["best_val"], ck["bad_epochs"], ck["history"]
@@ -218,7 +226,7 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
                 "class_freq": {k: v for k, v in data.class_freq.items()},
                 "days": data.days, "dropped_days": data.dropped_days,
                 "rows_per_day": data.rows_per_day, "max_rows_per_day": max_rows_per_day,
-                "input_version": INPUT_VERSION.get(rep), "config": cfg}, run_dir / "run.json")
+                "input_version": INPUT_VERSION.get(rep), **fwd.info(), "config": cfg}, run_dir / "run.json")
 
     for epoch in range(start, max_epochs):
         if bad >= tc["patience"]:
@@ -231,20 +239,14 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
             if max_batches_per_epoch is not None and nb >= max_batches_per_epoch:
                 break
             xb, yb = batcher(perm[i:i + B])
-            with torch.autocast(dev.type, dtype=amp[1], enabled=amp[0]):
-                logits = model(xb)
-            loss = masked_ce(logits, yb, w)
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
+            loss = train_step(fwd, xb, yb, lambda lg, y: masked_ce(lg, y, w), opt, scaler, amp, dev.type)
             tot += loss.item()
             nb += 1
         if dev.type == "cuda":
             torch.cuda.synchronize()
         dt = time.time() - t_ep
         n_seen = min(n_tr, nb * B)
-        pv, yv = predict(model, batcher, data.splits["val"].ends, eval_b, amp)
+        pv, yv = predict(fwd, batcher, data.splits["val"].ends, eval_b, amp)
         val_ce = float(ce_per_horizon(pv, yv).mean()) if yv.numel() else float("nan")
         improved = val_ce < best_val
         if improved:
@@ -253,21 +255,23 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
         else:
             bad += 1
         history.append({"epoch": epoch, "train_loss": tot / max(nb, 1), "val_ce": val_ce,
-                        "samples_per_s": n_seen / max(dt, 1e-9), "epoch_s": dt,
+                        "samples_per_s": n_seen / max(dt, 1e-9), "epoch_s": dt, "compiled": fwd.active,
                         "improved": improved})
         _save_atomic({"model": model.state_dict(), "optimizer": opt.state_dict(),
                       "scaler": scaler.state_dict(), "epoch": epoch, "best_val": best_val,
                       "bad_epochs": bad, "history": history, "rng": rng_state()}, last)
         log(f"{stock} {rep} epoch {epoch}: train {tot / max(nb, 1):.5f}  val CE {val_ce:.5f}"
-            f"{' *' if improved else ''}  {n_seen / max(dt, 1e-9):,.0f} samples/s")
+            f"{' *' if improved else ''}  {n_seen / max(dt, 1e-9):,.0f} samples/s"
+            f"  ({'compiled' if fwd.active else 'eager'})")
+        update_json(run_dir / "run.json", fwd.info())
         if stop_after_epoch is not None and epoch + 1 >= stop_after_epoch:
             return {"stock": stock, "rep": rep, "interrupted_after_epoch": epoch}
 
     # ---- test predictions with the best model
-    model.load_state_dict(torch.load(run_dir / "best.pt", map_location=dev, weights_only=True))
+    model.load_state_dict(clean_state(torch.load(run_dir / "best.pt", map_location=dev, weights_only=True)))
     te = data.splits["test"]
     t0 = time.time()
-    pt, yt = predict(model, batcher, te.ends, eval_b, amp)
+    pt, yt = predict(fwd, batcher, te.ends, eval_b, amp)
     t_pred = time.time() - t0
     pred_path = save_preds(run_dir / "preds_test.npz", cfg, data, pt, yt)
     ce = ce_per_horizon(pt, yt) if yt.numel() else np.full(len(cfg["labels"]["horizons"]), np.nan)
@@ -280,7 +284,7 @@ def train_run(cfg: dict, stock: str, rep: str, *, books_dir: Path | None = None,
                "preds_bytes": pred_path.stat().st_size, "data_s": t_data,
                "wall_s": time.time() - t_start, "device": str(dev), "n_params": n_params(model),
                "history": history, "init_state": str(init_state) if init_state else None,
-               "input_version": INPUT_VERSION.get(rep),
+               "input_version": INPUT_VERSION.get(rep), **fwd.info(),
                "git": git_hash()}
     write_json(summary, done)
     log(f"{stock} {rep}: done, best val CE {best_val:.5f}, test CE (mean of 9) {np.nanmean(ce):.5f},"

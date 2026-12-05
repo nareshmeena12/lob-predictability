@@ -84,6 +84,7 @@ train:
   patience: 5                  # paper: 10
   weighted_ce: true
   amp_dtype: auto             # bf16 on A100/L4, fp16 + GradScaler on T4
+  compile: false               # opt-in torch.compile (default mode, dynamic=True); eager fallback on error (DEVIATIONS #26)
   checkpoint_every_epoch: true
   concurrent_jobs: 6
 

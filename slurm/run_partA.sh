@@ -22,6 +22,8 @@ NCPU="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 CPUS=$(( NCPU / 2 > 0 ? NCPU / 2 : 1 ))
 GPUS="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --query-gpu=index --format=csv,noheader | paste -sd, -)}"
 COMMON=(--config "$CONFIG" --runtime perlmutter)
+TRAIN=()                                   # COMPILE=1: opt-in torch.compile for per-stock + pooled training
+if [ "${COMPILE:-0}" = "1" ]; then TRAIN=(--set train.compile=true); fi
 LOG_ID="${SLURM_JOB_ID:-local}"
 mkdir -p logs
 rc=0
@@ -42,13 +44,13 @@ fi
 
 if [ "$RUN_W1" = "1" ]; then
   stamp "step 2: W1 deepLOB v2 (20 runs)"
-  python -m lobpred.train.launch "${COMMON[@]}" --reps deepLOB --gpus auto \
+  python -m lobpred.train.launch "${COMMON[@]}" "${TRAIN[@]}" --reps deepLOB --gpus auto \
       --jobs-per-gpu "$JOBS_PER_GPU" --cpus "$CPUS" || { rc=1; echo "some W1 deepLOB runs failed"; }
 fi
 if [ "$RUN_WINDOWS" = "1" ]; then
   for W in $WINDOWS; do
     stamp "step 3: window $W, all per-stock runs"
-    python -m lobpred.train.launch "${COMMON[@]}" --window "$W" --gpus auto \
+    python -m lobpred.train.launch "${COMMON[@]}" "${TRAIN[@]}" --window "$W" --gpus auto \
         --jobs-per-gpu "$JOBS_PER_GPU" --cpus "$CPUS" || { rc=1; echo "some $W runs failed"; }
   done
 fi

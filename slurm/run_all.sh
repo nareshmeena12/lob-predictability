@@ -20,6 +20,8 @@ CPUS=$(( NCPU / 2 > 0 ? NCPU / 2 : 1 ))     # physical cores
 GPUS="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --query-gpu=index --format=csv,noheader | paste -sd, -)}"
 NGPU=$(echo "$GPUS" | tr ',' '\n' | grep -c .)
 COMMON=(--config "$CONFIG" --runtime perlmutter)
+TRAIN=()                                   # COMPILE=1: opt-in torch.compile for per-stock + pooled training
+if [ "${COMPILE:-0}" = "1" ]; then TRAIN=(--set train.compile=true); fi
 rc=0
 stamp() { echo "=== $(date '+%F %T') $*"; }
 stamp "host $(hostname)  config $CONFIG  gpus [$GPUS]  jobs/gpu $JOBS_PER_GPU  cores $CPUS"
@@ -30,12 +32,12 @@ nvidia-smi --query-gpu=index,name,memory.total --format=csv
 if [ "$RUN_TRAIN" = "1" ]; then
   stamp "stage 1: per-stock training"
   # shellcheck disable=SC2086
-  python -m lobpred.train.launch "${COMMON[@]}" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU" \
+  python -m lobpred.train.launch "${COMMON[@]}" "${TRAIN[@]}" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU" \
       --cpus "$CPUS" ${TRAIN_EXTRA:+--extra $TRAIN_EXTRA} || { rc=1; echo "some per-stock runs failed"; }
   for W in $WINDOWS; do
     stamp "stage 1, window $W: per-stock training"
     # shellcheck disable=SC2086
-    python -m lobpred.train.launch "${COMMON[@]}" --window "$W" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU"         --cpus "$CPUS" ${TRAIN_EXTRA:+--extra $TRAIN_EXTRA} || { rc=1; echo "some $W runs failed"; }
+    python -m lobpred.train.launch "${COMMON[@]}" "${TRAIN[@]}" --window "$W" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU"         --cpus "$CPUS" ${TRAIN_EXTRA:+--extra $TRAIN_EXTRA} || { rc=1; echo "some $W runs failed"; }
   done
 fi
 
@@ -53,7 +55,7 @@ if [ "$RUN_TSFM" = "1" ]; then
 fi
 if [ "$RUN_POOLED" = "1" ]; then
   stamp "stage 2: pooled model on GPUs [$POOLED_GPUS]"
-  CUDA_VISIBLE_DEVICES="$POOLED_GPUS" OMP_NUM_THREADS=8 python scripts/train_pooled.py "${COMMON[@]}" \
+  CUDA_VISIBLE_DEVICES="$POOLED_GPUS" OMP_NUM_THREADS=8 python scripts/train_pooled.py "${COMMON[@]}" "${TRAIN[@]}" \
       --gpus auto --jobs-per-gpu 2 || { rc=1; echo "pooled stage failed"; }
 fi
 if [ -n "$tsfm_pid" ]; then

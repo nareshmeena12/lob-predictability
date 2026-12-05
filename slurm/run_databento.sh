@@ -22,6 +22,8 @@ NCPU="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 CPUS=$(( NCPU / 2 > 0 ? NCPU / 2 : 1 ))
 GPUS="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | paste -sd, -)}"
 COMMON=(--config "$CONFIG" --runtime perlmutter)
+TRAIN=()                                   # COMPILE=1: opt-in torch.compile for per-stock + pooled training
+if [ "${COMPILE:-0}" = "1" ]; then TRAIN=(--set train.compile=true); fi
 ALL_WINDOWS=$(python - "$CONFIG" <<'PY'
 import sys
 from lobpred.config import read_yaml_tree
@@ -58,7 +60,7 @@ if [ "$STAGE" = "train" ] || [ "$STAGE" = "all" ]; then
   fi
   for W in $WINDOWS; do
     stamp "window $W: per-stock runs"
-    python -m lobpred.train.launch "${COMMON[@]}" --window "$W" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU" \
+    python -m lobpred.train.launch "${COMMON[@]}" "${TRAIN[@]}" --window "$W" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU" \
         --cpus "$CPUS" || { rc=1; echo "some $W runs failed"; }
   done
   if [ "$RUN_LAST" = "1" ]; then
@@ -68,7 +70,7 @@ if [ "$STAGE" = "train" ] || [ "$STAGE" = "all" ]; then
       HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
       python scripts/run_tsfm.py "${COMMON[@]}" --window "$LAST" > "logs/databento_tsfm_${SLURM_JOB_ID:-local}.log" 2>&1 &
   tsfm_pid=$!
-  CUDA_VISIBLE_DEVICES="$POOLED_GPUS" OMP_NUM_THREADS=8 python scripts/train_pooled.py "${COMMON[@]}" --window "$LAST" \
+  CUDA_VISIBLE_DEVICES="$POOLED_GPUS" OMP_NUM_THREADS=8 python scripts/train_pooled.py "${COMMON[@]}" "${TRAIN[@]}" --window "$LAST" \
       --gpus auto --jobs-per-gpu 2 || { rc=1; echo "pooled stage failed"; }
   wait "$tsfm_pid" || { rc=1; echo "TSFM failed (logs/databento_tsfm_${SLURM_JOB_ID:-local}.log)"; }
   else

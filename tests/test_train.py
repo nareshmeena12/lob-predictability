@@ -225,3 +225,32 @@ def test_launch_run_list_and_status(tmp_path):
     assert status(cfg, "AAA", "deepLOB") == "partial"
     (d / "done.json").write_text("{}")
     assert status(cfg, "AAA", "deepLOB") == "done"
+
+
+# ------------------------------------------------------------------ torch.compile opt-in (DEVIATIONS #26)
+def test_compile_fallback_and_checkpoint_compat(tmp_path, monkeypatch):
+    from lobpred.train import compile as tc
+    # state dicts: the compile prefix is stripped
+    assert tc.clean_state({"_orig_mod.a": 1, "b": 2}) == {"a": 1, "b": 2}
+    # a compile error never fails the run: eager fallback with identical numbers
+    def broken(model, **kw):
+        def f(x):
+            raise RuntimeError("inductor unavailable")
+        return f
+    monkeypatch.setattr(tc.torch, "compile", broken)
+    write_books(tmp_path / "books", "SYN", ALL, n=450)
+    cfg = small_cfg(tmp_path)
+    kw = dict(books_dir=tmp_path / "books", meta_dir=tmp_path / "none", device="cpu", log=lambda m: None)
+    eager = train_run(cfg, "SYN", "deepOF", run_dir=tmp_path / "eager", **kw)
+    cfg["train"]["compile"] = True
+    # interrupted "compiled" run whose checkpoint carries the _orig_mod. prefix, resumed eagerly
+    train_run(cfg, "SYN", "deepOF", run_dir=tmp_path / "comp", stop_after_epoch=1, **kw)
+    ck = torch.load(tmp_path / "comp" / "last.pt", weights_only=False)
+    ck["model"] = {"_orig_mod." + k: v for k, v in ck["model"].items()}
+    torch.save(ck, tmp_path / "comp" / "last.pt")
+    comp = train_run(cfg, "SYN", "deepOF", run_dir=tmp_path / "comp", **kw)
+    assert comp["compile_requested"] and not comp["compiled"] and "inductor" in comp["compile_error"]
+    assert not eager["compile_requested"] and not eager["compiled"]
+    assert [h["val_ce"] for h in comp["history"]] == [h["val_ce"] for h in eager["history"]]
+    run = json.loads((tmp_path / "comp" / "run.json").read_text())
+    assert run["compiled"] is False and run["compile_requested"] is True

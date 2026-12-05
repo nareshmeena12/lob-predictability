@@ -35,7 +35,8 @@ from ..config import REPO_ROOT
 from ..features.dataset import StockData, build_stock_data
 from ..models.deeplob import build_model, n_params
 from ..runlog import git_hash, write_json
-from .loop import (Batcher, _save_atomic, ce_per_horizon, masked_ce, pick_amp, pick_device,
+from .compile import SafeForward, clean_state, train_step
+from .loop import (Batcher, _save_atomic, update_json, ce_per_horizon, masked_ce, pick_amp, pick_device,
                    predict, rng_state, save_preds, seed_epoch, train_run)
 
 MODEL_POOLED, MODEL_ZEROSHOT, MODEL_FINETUNED = "pooled", "zeroshot", "finetuned"
@@ -158,6 +159,7 @@ def train_pooled(cfg: dict, *, stocks: list[str] | None = None, books_dir: Path 
     model = build_model(cfg, rep).to(dev)
     opt = torch.optim.Adam(model.parameters(), lr=tc["lr"], betas=tuple(tc["betas"]), eps=tc["eps"])
     scaler = torch.amp.GradScaler("cuda", enabled=amp[2])
+    fwd = SafeForward(model, tc.get("compile", False), log)
     batcher = Batcher(None, cfg["inputs"]["lookback"], x=data.x, y=data.y, rep=rep)
     B, eval_b = tc["batch_size"], tc.get("eval_batch_size", 4096)
     weighted = tc.get("weighted_ce", True)
@@ -166,7 +168,7 @@ def train_pooled(cfg: dict, *, stocks: list[str] | None = None, books_dir: Path 
     start, best_val, bad, history = 0, float("inf"), 0, []
     if last.exists():
         ck = torch.load(last, map_location=dev, weights_only=False)
-        model.load_state_dict(ck["model"])
+        model.load_state_dict(clean_state(ck["model"]))
         opt.load_state_dict(ck["optimizer"])
         scaler.load_state_dict(ck["scaler"])
         start, best_val, bad, history = ck["epoch"] + 1, ck["best_val"], ck["bad_epochs"], ck["history"]
@@ -174,7 +176,7 @@ def train_pooled(cfg: dict, *, stocks: list[str] | None = None, books_dir: Path 
     write_json({"rep": rep, "train_stocks": train_stocks, "holdout_stocks": hold,
                 "samples_per_stock": per_stock, "n_train_per_stock": dict(zip(data.stocks, data.n_train)),
                 "n_val_per_stock": dict(zip(data.stocks, vals)), "n_params": n_params(model),
-                "git": git_hash(), "device": str(dev), "config": cfg}, run_dir / "run.json")
+                "git": git_hash(), "device": str(dev), **fwd.info(), "config": cfg}, run_dir / "run.json")
 
     for epoch in range(start, max_epochs):
         if bad >= tc["patience"]:
@@ -188,13 +190,7 @@ def train_pooled(cfg: dict, *, stocks: list[str] | None = None, books_dir: Path 
                 break
             xb, yb = batcher(ends[i:i + B])
             wb = data.w[sid[i:i + B]] if weighted else None
-            with torch.autocast(dev.type, dtype=amp[1], enabled=amp[0]):
-                logits = model(xb)
-            loss = masked_ce(logits, yb, wb)
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
+            loss = train_step(fwd, xb, yb, lambda lg, y: masked_ce(lg, y, wb), opt, scaler, amp, dev.type)
             tot += loss.item()
             nb += 1
         if dev.type == "cuda":
@@ -204,7 +200,7 @@ def train_pooled(cfg: dict, *, stocks: list[str] | None = None, books_dir: Path 
         per = []
         for e in data.ends["val"]:
             if e.numel():
-                pv, yv = predict(model, batcher, e, eval_b, amp)
+                pv, yv = predict(fwd, batcher, e, eval_b, amp)
                 per.append(float(ce_per_horizon(pv, yv).mean()))
         val_ce = float(np.mean(per)) if per else float("nan")
         improved = val_ce < best_val
@@ -215,19 +211,21 @@ def train_pooled(cfg: dict, *, stocks: list[str] | None = None, books_dir: Path 
             bad += 1
         history.append({"epoch": epoch, "train_loss": tot / max(nb, 1), "val_ce": val_ce,
                         "val_ce_per_stock": per, "samples_per_s": n_seen / max(dt, 1e-9),
-                        "epoch_s": dt, "improved": improved})
+                        "epoch_s": dt, "improved": improved, "compiled": fwd.active})
         _save_atomic({"model": model.state_dict(), "optimizer": opt.state_dict(),
                       "scaler": scaler.state_dict(), "epoch": epoch, "best_val": best_val,
                       "bad_epochs": bad, "history": history, "rng": rng_state()}, last)
         log(f"pooled {rep} epoch {epoch}: train {tot / max(nb, 1):.5f}  val CE {val_ce:.5f}"
-            f"{' *' if improved else ''}  {n_seen / max(dt, 1e-9):,.0f} samples/s")
+            f"{' *' if improved else ''}  {n_seen / max(dt, 1e-9):,.0f} samples/s"
+            f"  ({'compiled' if fwd.active else 'eager'})")
+        update_json(run_dir / "run.json", fwd.info())
 
     sps = [h["samples_per_s"] for h in history]
     summary = {"rep": rep, "train_stocks": train_stocks, "holdout_stocks": hold,
                "epochs": len(history), "best_val_ce": best_val,
                "best_epoch": int(np.argmin([h["val_ce"] for h in history])) if history else None,
                "samples_per_s_median": float(np.median(sps)) if sps else None,
-               "wall_s": time.time() - t_start, "history": history, "git": git_hash()}
+               "wall_s": time.time() - t_start, "history": history, **fwd.info(), "git": git_hash()}
     write_json(summary, done)
     return json.loads(done.read_text())
 
@@ -243,7 +241,7 @@ def predict_pooled(cfg: dict, stocks: list[str], model_name: str, *, model_dir: 
     dev = pick_device(device)
     amp = pick_amp(dev, cfg["train"].get("amp_dtype", "auto"))
     model = build_model(cfg, rep).to(dev)
-    model.load_state_dict(torch.load(model_dir / "best.pt", map_location=dev, weights_only=True))
+    model.load_state_dict(clean_state(torch.load(model_dir / "best.pt", map_location=dev, weights_only=True)))
     out = []
     for s in stocks:
         f = pooled_pred_dir(cfg, s, model_name) / "preds_test.npz"
