@@ -4,6 +4,8 @@
 #   STAGE=prep   convert (CPUs) -> windows from the data -> cross-check vs ITCH, then STOP
 #                (review results/databento/tables/crosscheck.csv before any training)
 #   STAGE=train  per-stock runs of all windows (W1..W5), then pooled + TSFM in W5
+#                WINDOWS="W3" (env) limits train/eval to those windows; pooled + TSFM only if W5 is included.
+#                One shared 2-GPU job per window: STAGE=train WINDOWS=W2 ..., then STAGE=eval (all windows)
 #   STAGE=eval   evaluate W1..W5 -> cross-window -> analyse -> ITCH vs Databento figure -> export
 #   STAGE=all    train + eval (after the cross-check was reviewed)
 #                train/all refuse to start unless crosscheck.csv passes: time-weighted best bid/ask
@@ -20,15 +22,17 @@ NCPU="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 CPUS=$(( NCPU / 2 > 0 ? NCPU / 2 : 1 ))
 GPUS="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | paste -sd, -)}"
 COMMON=(--config "$CONFIG" --runtime perlmutter)
-WINDOWS=$(python - "$CONFIG" <<'PY'
+ALL_WINDOWS=$(python - "$CONFIG" <<'PY'
 import sys
 from lobpred.config import read_yaml_tree
 print(" ".join(read_yaml_tree(sys.argv[1]).get("windows") or {}))
 PY
 )
-LAST="${WINDOWS##* }"
+WINDOWS="${WINDOWS:-$ALL_WINDOWS}"     # env override, e.g. WINDOWS=W3 for one shared job per window
+LAST="${ALL_WINDOWS##* }"              # pooled + TSFM run in the last window only
+case " $WINDOWS " in *" $LAST "*) RUN_LAST=1 ;; *) RUN_LAST=0 ;; esac
 stamp() { echo "=== $(date '+%F %T') $*"; }
-stamp "stage $STAGE  host $(hostname)  config $CONFIG  windows [$WINDOWS]  gpus [$GPUS]  cores $CPUS  git $(git rev-parse --short HEAD)"
+stamp "stage $STAGE  host $(hostname)  config $CONFIG  windows [$WINDOWS] of [$ALL_WINDOWS]  gpus [$GPUS]  cores $CPUS  git $(git rev-parse --short HEAD)"
 rc=0
 
 if [ "$STAGE" = "prep" ]; then
@@ -57,6 +61,7 @@ if [ "$STAGE" = "train" ] || [ "$STAGE" = "all" ]; then
     python -m lobpred.train.launch "${COMMON[@]}" --window "$W" --gpus auto --jobs-per-gpu "$JOBS_PER_GPU" \
         --cpus "$CPUS" || { rc=1; echo "some $W runs failed"; }
   done
+  if [ "$RUN_LAST" = "1" ]; then
   TSFM_GPU="${GPUS##*,}"; POOLED_GPUS="${GPUS%,*}"; [ "$POOLED_GPUS" = "$GPUS" ] && POOLED_GPUS="$GPUS"
   stamp "window $LAST: TSFM on GPU $TSFM_GPU (background) + pooled on [$POOLED_GPUS]"
   CUDA_VISIBLE_DEVICES="$TSFM_GPU" OMP_NUM_THREADS=8 HF_HOME="${TSFM_HF_HOME:-/pscratch/sd/n/naresh/tideforge/hf}" \
@@ -66,6 +71,9 @@ if [ "$STAGE" = "train" ] || [ "$STAGE" = "all" ]; then
   CUDA_VISIBLE_DEVICES="$POOLED_GPUS" OMP_NUM_THREADS=8 python scripts/train_pooled.py "${COMMON[@]}" --window "$LAST" \
       --gpus auto --jobs-per-gpu 2 || { rc=1; echo "pooled stage failed"; }
   wait "$tsfm_pid" || { rc=1; echo "TSFM failed (logs/databento_tsfm_${SLURM_JOB_ID:-local}.log)"; }
+  else
+    stamp "pooled + TSFM skipped: $LAST not in [$WINDOWS]"
+  fi
 fi
 
 if [ "$STAGE" = "eval" ] || [ "$STAGE" = "all" ]; then
